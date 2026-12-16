@@ -4,9 +4,17 @@ Lecteur M4A natif pour macOS 13+, avec paroles, tags et renommage, pensé pour l
 
 ![Refrain en lecture, paroles affichées](docs/screenshot.png)
 
-À construire soi-même, avec les seuls Command Line Tools d'Apple (pas besoin de Xcode) :
+## Installer
+
+**[Dernière version](https://github.com/obareau/refrain/releases/latest)** : décompresser le zip et glisser **Refrain.app** dans Applications. Universelle, Apple Silicon et Intel.
+
+L'app est signée « ad hoc », sans notarisation Apple : macOS bloque la première ouverture. Essayer de l'ouvrir une fois, puis aller dans Réglages Système → Confidentialité et sécurité → **Ouvrir quand même**. Sous macOS 13 et 14, clic droit → **Ouvrir** suffit.
+
+Ou la construire soi-même, avec les seuls Command Line Tools d'Apple (pas besoin de Xcode) :
 
     bash build_app.sh --install    # → ~/Applications/Refrain.app
+
+## Utiliser
 
 - **Dossiers** : la racine choisie (par défaut `~/Downloads/RECUP SUNO`), un sous-dossier par ligne.
 - **Paroles** : section « Lyrics » de `X.m4a.txt` ; les doublons `X (1).m4a` vont avec `X.m4a (1).txt`.

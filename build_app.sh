@@ -6,11 +6,18 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD="$HERE/build"; APP="$BUILD/Refrain.app"; VERSION="1.0.0"
 
-echo "▸ compilation"
-swift build -c release --package-path "$HERE"
-BIN="$(swift build -c release --package-path "$HERE" --show-bin-path)/Refrain"
+echo "▸ compilation (arm64 + x86_64)"
+# Deux compilations puis lipo : une seule passe universelle demanderait Xcode.
+# Les Command Line Tools ne livrent les bibliothèques de compatibilité Swift
+# qu'en arm64 ; la part Intel s'en passe (Refrain n'utilise pas async/await).
+ARM=(-c release --package-path "$HERE" --arch arm64 --scratch-path "$HERE/.build/arm64")
+X86=(-c release --package-path "$HERE" --arch x86_64 --scratch-path "$HERE/.build/x86_64" -Xswiftc -runtime-compatibility-version -Xswiftc none)
+swift build "${ARM[@]}"
+swift build "${X86[@]}"
+ARMBIN="$(swift build "${ARM[@]}" --show-bin-path)/Refrain"
+X86BIN="$(swift build "${X86[@]}" --show-bin-path)/Refrain"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/Refrain"
+lipo -create "$ARMBIN" "$X86BIN" -output "$APP/Contents/MacOS/Refrain"
 
 echo "▸ icône"
 ICONSET="$BUILD/AppIcon.iconset"; rm -rf "$ICONSET"; mkdir -p "$ICONSET"
