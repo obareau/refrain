@@ -2,6 +2,10 @@
 
 Lecteur M4A natif pour macOS 13+, avec paroles, tags et renommage, pensé pour les exports Suno.
 
+![Refrain en lecture, paroles affichées](docs/screenshot.png)
+
+À construire soi-même, avec les seuls Command Line Tools d'Apple (pas besoin de Xcode) :
+
     bash build_app.sh --install    # → ~/Applications/Refrain.app
 
 - **Dossiers** : la racine choisie (par défaut `~/Downloads/RECUP SUNO`), un sous-dossier par ligne.
@@ -11,3 +15,7 @@ Lecteur M4A natif pour macOS 13+, avec paroles, tags et renommage, pensé pour l
 - Espace : lecture / pause. ⌘← ⌘→ : précédent / suivant.
 
 Tests : `Refrain --scan <dossier>` lit seulement ; `Refrain --selftest <copie>` renomme, à lancer sur une copie.
+
+## Licence
+
+MIT, voir [LICENSE](LICENSE).
