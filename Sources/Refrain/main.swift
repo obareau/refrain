@@ -1,0 +1,6 @@
+import Foundation
+
+let args = CommandLine.arguments
+if args.count > 2, args[1] == "--scan" { exit(SelfTest.scan(args[2])) }
+if args.count > 2, args[1] == "--selftest" { exit(SelfTest.run(args[2])) }
+RefrainApp.main()
