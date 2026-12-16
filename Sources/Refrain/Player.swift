@@ -17,12 +17,15 @@ final class Player: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var statusWatch: NSKeyValueObservation?
     private var title = ""
-    private var seeks = 0
+    /// Dernier déplacement demandé et pas encore terminé. Changer de morceau
+    /// l'oublie : AVPlayer ne prévient pas toujours de la fin d'un saut abandonné.
+    private var pendingSeek: Int?
+    private var seekCount = 0
 
     init() {
         av.volume = volume
         _ = av.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] t in
-            guard let self, self.seeks == 0, t.seconds.isFinite else { return }
+            guard let self, self.pendingSeek == nil, t.seconds.isFinite else { return }
             self.time = t.seconds
             if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
         }
@@ -49,6 +52,7 @@ final class Player: ObservableObject {
                 self.error = "Lecture impossible : \(why)"
             }
         }
+        pendingSeek = nil
         av.replaceCurrentItem(with: item)
         if start > 0 { seek(start) }
         if play { av.play() } else { av.pause() }
@@ -69,13 +73,20 @@ final class Player: ObservableObject {
     func seek(_ s: Double) {
         let to = max(0, duration > 0 ? min(s, duration) : s)
         time = to
-        seeks += 1
+        seekCount += 1
+        let mine = seekCount
+        pendingSeek = mine
         av.seek(to: CMTime(seconds: to, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            DispatchQueue.main.async { self?.seeks -= 1; self?.publish() }
+            DispatchQueue.main.async {
+                guard let self, self.pendingSeek == mine else { return }
+                self.pendingSeek = nil
+                self.publish()
+            }
         }
     }
 
     func stop() {
+        pendingSeek = nil
         av.replaceCurrentItem(with: nil)
         playing = false; time = 0; duration = 0
         publish()

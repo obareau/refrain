@@ -2,16 +2,19 @@ import AppKit
 
 final class Library: ObservableObject {
     @Published private(set) var tracks: [Track] = []
+    @Published private(set) var folderNames: Set<String> = []   // sans la racine
     @Published private(set) var root: URL?
     @Published private(set) var loading = false
     @Published private(set) var currentID: Int?
-    @Published var folder: String? = Library.all { didSet { if folder != oldValue { selection = nil } } }
+    @Published var folder: String? = Library.all { didSet { if folder != oldValue { selection = [] } } }
     @Published var search = ""
     @Published var tags: Set<String> = []      // un morceau doit les avoir tous
-    @Published var selection: Int?
+    @Published var selection: Set<Int> = []
     @Published var message: String?
     @Published var renaming: Track?
-    @Published private var undos: [Undo] = []
+    @Published var creatingFolder = false
+    @Published var deleting: Deletion?
+    @Published private var undos: [[Undo]] = []   // un geste = un groupe
 
     static let all = "\u{0}tous"
     let player = Player()
@@ -19,7 +22,8 @@ final class Library: ObservableObject {
     private var ids: [String: Int] = [:]
     private var scanCount = 0
 
-    private struct Undo { let id: Int; let audio: URL; let text: URL? }
+    private struct Undo { let id: Int; let audio: URL; let text: URL?; let folder: String }
+    struct Deletion { let folder: String; let contents: FolderContents }
 
     init() {
         player.onEnd = { [weak self] in self?.step(1) }
@@ -43,34 +47,41 @@ final class Library: ObservableObject {
         guard p.runModal() == .OK, let url = p.url else { return }
         UserDefaults.standard.set(url.path, forKey: "root")
         player.stop()
-        currentID = nil; selection = nil; queue = []; undos = []; folder = Library.all; search = ""; tags = []
-        tracks = []
+        currentID = nil; selection = []; queue = []; undos = []; folder = Library.all; search = ""; tags = []
+        tracks = []; folderNames = []
         open(url)
     }
 
     func reload() { if let root { open(root) } }
 
-    private func open(_ url: URL) {
+    func open(_ given: URL) {
+        // Chemin réel, pour que les adresses construites ici et celles du scan soient les mêmes.
+        var url = given
+        if let real = realpath(given.path, nil) {
+            url = URL(fileURLWithPath: String(cString: real), isDirectory: true)
+            free(real)
+        }
         root = url
         loading = true
         scanCount += 1
         let mine = scanCount
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try Scanner.scan(url) { _ in 0 } }
+            let result = Result { try Scanner.scan(url) }
             DispatchQueue.main.async {
                 guard mine == self.scanCount else { return }   // un renommage ou un autre dossier est passé devant
                 self.loading = false
                 switch result {
-                case .success(let list): self.adopt(list)
+                case .success(let list): self.adopt(list.tracks, folders: list.folders)
                 case .failure(let e): self.message = "Dossier illisible : \(e.localizedDescription)"
                 }
             }
         }
     }
 
-    func adopt(_ list: [Track]) {
+    private func adopt(_ list: [Track], folders names: [String]) {
+        folderNames = Set(names)
         tracks = list.map { var t = $0; t.id = id(for: t.audio); return t }
-        if track(selection) == nil { selection = nil }
+        selection = selection.filter { track($0) != nil }
         if currentID != nil, track(currentID) == nil { player.stop(); currentID = nil }
         if let f = folder, f != Library.all, !folders.contains(where: { $0.name == f }) { folder = Library.all }
     }
@@ -86,9 +97,11 @@ final class Library: ObservableObject {
 
     func track(_ id: Int?) -> Track? { id.flatMap { i in tracks.first { $0.id == i } } }
     var current: Track? { track(currentID) }
+    /// Le morceau sélectionné, s'il est seul.
+    var selected: Int? { selection.count == 1 ? selection.first : nil }
 
     var folders: [(name: String, count: Int)] {
-        Dictionary(grouping: tracks, by: \.folder).map { ($0.key, $0.value.count) }
+        Dictionary(tracks.map { ($0.folder, 1) } + folderNames.map { ($0, 0) }, uniquingKeysWith: +).map { ($0.key, $0.value) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -116,13 +129,13 @@ final class Library: ObservableObject {
     }
 
     private func start(_ t: Track) {
-        if selection == nil || selection == currentID { selection = t.id }
+        if selection.isEmpty || (currentID != nil && selected == currentID) { selection = [t.id] }
         currentID = t.id
         player.load(t)
     }
 
     func toggle() {
-        if currentID != nil { player.toggle() } else if let id = selection ?? visible.first?.id { play(id) }
+        if currentID != nil { player.toggle() } else if let id = selected ?? visible.first?.id { play(id) }
     }
 
     func step(_ by: Int) {
@@ -138,33 +151,138 @@ final class Library: ObservableObject {
 
     // MARK: Renommage
 
-    func askRename(_ id: Int? = nil) { renaming = track(id ?? selection ?? currentID) }
+    func askRename(_ id: Int? = nil) { renaming = track(id ?? selected ?? (selection.isEmpty ? currentID : nil)) }
 
     func rename(_ t: Track, to name: String) throws {
         guard let now = track(t.id) else { throw RenameError(message: "Ce morceau n'est plus dans la liste.") }
         let to = try Renamer.targets(for: now, name: name)
         try Renamer.move(audio: (now.audio, to.audio), text: now.text.flatMap { f in to.text.map { (f, $0) } })
-        undos.append(Undo(id: now.id, audio: now.audio, text: now.text))
-        apply(now, audio: to.audio, text: to.text)
+        undos.append([Undo(id: now.id, audio: now.audio, text: now.text, folder: now.folder)])
+        apply(now, audio: to.audio, text: to.text, folder: now.folder)
     }
 
     var canUndo: Bool { !undos.isEmpty }
 
     func undo() {
-        guard let u = undos.popLast(), let now = track(u.id) else { return }
-        do {
-            try Renamer.move(audio: (now.audio, u.audio), text: now.text.flatMap { f in u.text.map { (f, $0) } })
-            apply(now, audio: u.audio, text: u.text)
-        } catch { message = error.localizedDescription }
+        guard let group = undos.popLast() else { return }
+        var errors: [String] = []
+        for u in group.reversed() {
+            guard let now = track(u.id) else { continue }
+            do {
+                try Renamer.move(audio: (now.audio, u.audio), text: now.text.flatMap { f in u.text.map { (f, $0) } })
+                apply(now, audio: u.audio, text: u.text, folder: u.folder)
+            } catch { errors.append(error.localizedDescription) }
+        }
+        if !errors.isEmpty { message = errors.prefix(5).joined(separator: "\n") }
     }
 
-    private func apply(_ old: Track, audio: URL, text: URL?) {
+    // MARK: Dossiers
+
+    func url(of folder: String) -> URL? {
+        guard let root else { return nil }
+        return folder.isEmpty ? root : root.appendingPathComponent(folder, isDirectory: true)
+    }
+
+    func createFolder(_ raw: String) throws {
+        let name = Renamer.clean(raw)
+        guard !name.isEmpty else { throw RenameError(message: "Le nom est vide.") }
+        guard name.utf8.count <= 255 else { throw RenameError(message: "Le nom est trop long.") }
+        guard let dir = url(of: name) else { throw RenameError(message: "Aucun dossier ouvert.") }
+        guard !FileManager.default.fileExists(atPath: dir.path) else { throw RenameError(message: "« \(name) » existe déjà.") }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        folderNames.insert(name)
+        if loading { reload() }
+    }
+
+    var canDeleteFolder: Bool { folder.map { !$0.isEmpty && $0 != Library.all } ?? false }
+
+    /// Compte ce qui est réellement sur le disque, puis demande confirmation.
+    func askDelete(_ folder: String) {
+        guard !folder.isEmpty, folder != Library.all, let dir = url(of: folder) else { return }
+        do { deleting = Deletion(folder: folder, contents: try FolderContents(dir)) } catch { message = error.localizedDescription }
+    }
+
+    /// À la corbeille, jamais d'effacement définitif.
+    func delete(_ name: String) {
+        guard !name.isEmpty, name != Library.all, let dir = url(of: name) else { return }
+        let inside = { (f: String) in f == name || f.hasPrefix(name + "/") }
+        let playing = player.playing, time = player.time
+        let hit = current.map { inside($0.folder) } ?? false
+        if hit { player.stop() }
+        do { try FileManager.default.trashItem(at: dir, resultingItemURL: nil) } catch {
+            if hit, let t = current { player.load(t, at: time, play: playing) }
+            message = "Suppression impossible : \(error.localizedDescription)"
+            return
+        }
+        if hit { currentID = nil }
+        let gone = Set(tracks.filter { inside($0.folder) }.map(\.id))
+        tracks.removeAll { gone.contains($0.id) }
+        ids = ids.filter { !gone.contains($0.value) }
+        folderNames = folderNames.filter { !inside($0) }
+        selection.subtract(gone)
+        undos = undos.map { $0.filter { !gone.contains($0.id) } }.filter { !$0.isEmpty }
+        if let f = folder, inside(f) { folder = Library.all }
+        if loading { reload() }
+    }
+
+    /// Déplace les morceaux, chacun avec son texte.
+    func move(_ moving: Set<Int>, to name: String) {
+        guard let dir = url(of: name) else { return }
+        var group: [Undo] = [], errors: [String] = [], numbered = 0
+        for t in tracks where moving.contains(t.id) && t.folder != name {
+            let to = Placer.targets(audio: t.audio, text: t.text, in: dir)
+            do {
+                try Renamer.move(audio: (t.audio, to.audio), text: t.text.flatMap { f in to.text.map { (f, $0) } })
+                group.append(Undo(id: t.id, audio: t.audio, text: t.text, folder: t.folder))
+                apply(t, audio: to.audio, text: to.text, folder: name)
+                if to.numbered { numbered += 1 }
+            } catch { errors.append(error.localizedDescription) }
+        }
+        if !group.isEmpty { undos.append(group) }
+        let shown = Set(visible.map(\.id))
+        selection = selection.intersection(shown)
+        report(numbered, errors)
+    }
+
+    /// Fichiers venus du Finder : ceux de la bibliothèque sont déplacés, les
+    /// autres copiés avec leur texte s'il est à côté.
+    func drop(_ urls: [URL], to name: String) {
+        guard let dir = url(of: name) else { return }
+        let known = Dictionary(tracks.map { ($0.audio.path, $0.id) }, uniquingKeysWith: { a, _ in a })
+        let audio = urls.filter { Scanner.extensions.contains($0.pathExtension.lowercased()) && !Scanner.isDirectory($0) }
+        guard !audio.isEmpty else { message = "Aucun morceau audio parmi les éléments déposés."; return }
+        move(Set(audio.compactMap { known[$0.path] }), to: name)
+        var errors: [String] = [], numbered = 0, copied = false
+        for url in audio where known[url.path] == nil {
+            let text = Placer.text(for: url)
+            let to = Placer.targets(audio: url, text: text, in: dir)
+            do {
+                try FileManager.default.copyItem(at: url, to: to.audio)
+                copied = true
+                if let text, let toText = to.text { try FileManager.default.copyItem(at: text, to: toText) }
+                if to.numbered { numbered += 1 }
+            } catch { errors.append(error.localizedDescription) }
+        }
+        report(numbered, errors)
+        if copied { reload() }
+    }
+
+    private func report(_ numbered: Int, _ errors: [String]) {
+        var lines = Array(errors.prefix(5))
+        if errors.count > 5 { lines.append("… et \(errors.count - 5) autres erreurs.") }
+        if numbered == 1 { lines.append("Un morceau portait un nom déjà pris dans ce dossier : il a été numéroté.") }
+        if numbered > 1 { lines.append("\(numbered) morceaux portaient un nom déjà pris dans ce dossier : ils ont été numérotés.") }
+        if !lines.isEmpty { message = lines.joined(separator: "\n") }
+    }
+
+    private func apply(_ old: Track, audio: URL, text: URL?, folder: String) {
         guard let i = tracks.firstIndex(where: { $0.id == old.id }) else { return }
         ids[old.audio.path] = nil
         ids[audio.path] = old.id
         var t = old
         t.audio = audio
         t.text = text
+        t.folder = folder
         t.name = Track.displayName(file: audio.deletingPathExtension().lastPathComponent,
                                    title: text.map { Sheet.read($0).title } ?? "")
         tracks[i] = t

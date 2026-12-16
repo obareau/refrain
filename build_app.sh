@@ -4,7 +4,7 @@
 #   bash build_app.sh --install  → copie aussi dans ~/Applications
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD="$HERE/build"; APP="$BUILD/Refrain.app"; VERSION="1.0.0"
+BUILD="$HERE/build"; APP="$BUILD/Refrain.app"; VERSION="1.1.0"
 
 echo "▸ compilation (arm64 + x86_64)"
 # Deux compilations puis lipo : une seule passe universelle demanderait Xcode.
@@ -45,6 +45,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSDownloadsFolderUsageDescription</key><string>Refrain lit et renomme les morceaux rangés dans Téléchargements.</string>
+    <key>UTExportedTypeDeclarations</key><array><dict>
+        <key>UTTypeIdentifier</key><string>com.robotariis.refrain.track</string>
+        <key>UTTypeDescription</key><string>Morceau Refrain</string>
+        <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    </dict></array>
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP"

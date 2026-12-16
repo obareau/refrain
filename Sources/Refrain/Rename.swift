@@ -56,7 +56,7 @@ enum Renamer {
     }
 
     private static func moveOne(_ from: URL, _ to: URL) throws {
-        if from.lastPathComponent.utf8.elementsEqual(to.lastPathComponent.utf8) { return }
+        if from.path.utf8.elementsEqual(to.path.utf8) { return }
         // Un simple changement de casse vise le même fichier : rename() suffit.
         // Sinon RENAME_EXCL garantit que rien n'est écrasé, même à la dernière seconde.
         let r = same(from, to) ? rename(from.path, to.path) : renamex_np(from.path, to.path, UInt32(RENAME_EXCL))

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 func clock(_ s: Double?) -> String {
     guard let s, s.isFinite, s > 0 else { return s == 0 ? "0:00" : "–:––" }
@@ -13,7 +14,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             if lib.root == nil { Welcome() } else {
                 HSplitView {
-                    FolderList().frame(minWidth: 170, idealWidth: 220, maxWidth: 260)
+                    FolderList().frame(minWidth: 210, idealWidth: 230, maxWidth: 260)
                     TrackList().frame(minWidth: 280, idealWidth: 380, maxWidth: 460)
                     LyricsPane().frame(minWidth: 320, idealWidth: 480, maxWidth: .infinity)
                 }
@@ -28,6 +29,7 @@ struct ContentView: View {
         .font(Theme.mono())
         .tint(Theme.accent)
         .sheet(item: $lib.renaming) { RenameSheet(track: $0).environmentObject(lib) }
+        .sheet(isPresented: $lib.creatingFolder) { NewFolderSheet().environmentObject(lib) }
         .alert("Refrain", isPresented: Binding(get: { lib.message != nil }, set: { if !$0 { lib.message = nil } })) {
             Button("OK") {}
         } message: { Text(lib.message ?? "") }
@@ -50,28 +52,137 @@ struct FolderList: View {
     var body: some View {
         VStack(spacing: 0) {
             List(selection: $lib.folder) {
-                row("Tous les morceaux", lib.tracks.count).tag(Optional(Library.all))
+                FolderRow(name: Library.all, title: "Tous les morceaux", count: lib.tracks.count).tag(Optional(Library.all))
                 ForEach(lib.folders, id: \.name) { f in
-                    row(f.name.isEmpty ? "(racine)" : f.name, f.count).tag(Optional(f.name))
+                    FolderRow(name: f.name, title: f.name.isEmpty ? "(racine)" : f.name, count: f.count).tag(Optional(f.name))
                 }
             }
             .scrollContentBackground(.hidden)
+            .onDeleteCommand { if let f = lib.folder { lib.askDelete(f) } }
             Rule()
-            HStack {
-                Button("Dossier…") { lib.choose() }.help(lib.root?.path ?? "")
-                Button("Relire") { lib.reload() }.disabled(lib.loading).help("Relire le contenu du dossier (⇧⌘R)")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Button("+ Dossier") { lib.creatingFolder = true }.help("Créer un dossier (⇧⌘N)")
+                    Button("Supprimer…") { if let f = lib.folder { lib.askDelete(f) } }.disabled(!lib.canDeleteFolder)
+                        .help("Mettre le dossier choisi à la corbeille, après confirmation")
+                }
+                HStack(spacing: 6) {
+                    Button("Ouvrir…") { lib.choose() }.help(lib.root?.path ?? "")
+                    Button("Relire") { lib.reload() }.disabled(lib.loading).help("Relire le contenu du dossier (⇧⌘R)")
+                }
             }
-            .buttonStyle(FlatButton()).padding(10)
+            .buttonStyle(FlatButton()).padding(10).frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Theme.panel)
+        .alert("Supprimer « \(lib.deleting?.folder ?? "") » ?",
+               isPresented: Binding(get: { lib.deleting != nil }, set: { if !$0 { lib.deleting = nil } }),
+               presenting: lib.deleting) { d in
+            Button("Mettre à la corbeille", role: .destructive) { lib.delete(d.folder) }
+            Button("Annuler", role: .cancel) {}
+        } message: { d in
+            Text(d.contents.isEmpty ? "Ce dossier est vide."
+                : "Attention, ce dossier contient \(d.contents.summary).\nTout part avec lui à la corbeille, d'où tu peux encore le récupérer.")
+        }
     }
-    private func row(_ name: String, _ count: Int) -> some View {
-        HStack {
-            Text(name).font(Theme.mono(12)).lineLimit(1).help(name)
+}
+
+/// Une ligne de dossier, qui accepte les morceaux glissés.
+struct FolderRow: View {
+    @EnvironmentObject var lib: Library
+    let name: String
+    let title: String
+    let count: Int
+    @Local private var targeted = false
+
+    var body: some View {
+        let row = HStack {
+            Text(title).font(Theme.mono(12)).lineLimit(1).help(title)
             Spacer()
             Text("\(count)").font(Theme.mono(11)).opacity(0.6)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4).contentShape(Rectangle())
+        if name == Library.all { row } else {
+            row.foregroundColor(targeted ? Theme.bg : Theme.ink)
+                .background(Rectangle().fill(targeted ? Theme.accent : .clear).padding(.horizontal, -6))
+                .onDrop(of: [TrackDrag.type, .fileURL], isTargeted: $targeted) { TrackDrag.receive($0, in: name, lib) }
+                .contextMenu {
+                    Button("Afficher dans le Finder") { if let u = lib.url(of: name) { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
+                    if !name.isEmpty {
+                        Divider()
+                        Button("Supprimer…", role: .destructive) { lib.askDelete(name) }
+                    }
+                }
+        }
+    }
+}
+
+/// Glisser d'un ou plusieurs morceaux. Réservé à Refrain : lâcher la ligne dans
+/// une autre app ne fait rien, plutôt que d'y envoyer le morceau sans son texte.
+enum TrackDrag {
+    static let type = UTType(exportedAs: "com.robotariis.refrain.track")
+
+    static func provider(_ t: Track, _ lib: Library) -> NSItemProvider {
+        let ids = lib.selection.contains(t.id) ? lib.selection : [t.id]
+        let data = Data(ids.map(String.init).joined(separator: ",").utf8)
+        let p = NSItemProvider()
+        p.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { done in
+            done(data, nil)
+            return nil
+        }
+        return p
+    }
+
+    static func receive(_ providers: [NSItemProvider], in folder: String, _ lib: Library) -> Bool {
+        var ids = Set<Int>(), urls: [URL] = []
+        let group = DispatchGroup(), lock = NSLock()
+        for p in providers {
+            group.enter()
+            if p.hasItemConformingToTypeIdentifier(type.identifier) {
+                _ = p.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                    let found = String(decoding: data ?? Data(), as: UTF8.self).split(separator: ",").compactMap { Int($0) }
+                    lock.lock(); ids.formUnion(found); lock.unlock()
+                    group.leave()
+                }
+            } else {
+                _ = p.loadObject(ofClass: URL.self) { url, _ in
+                    if let url, url.isFileURL { lock.lock(); urls.append(url.standardizedFileURL); lock.unlock() }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            if !ids.isEmpty { lib.move(ids, to: folder) } else if !urls.isEmpty { lib.drop(urls, to: folder) }
+        }
+        return !providers.isEmpty
+    }
+}
+
+struct NewFolderSheet: View {
+    @EnvironmentObject var lib: Library
+    @Local private var name = ""
+    @Local private var error: String? = nil
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Nouveau dossier").font(Theme.mono(14, .bold))
+            TextField("Nom du dossier", text: $name).textFieldStyle(.plain).font(Theme.mono(14)).focused($focused)
+                .padding(8).background(Theme.bg).overlay(Rectangle().stroke(Theme.accent, lineWidth: 1))
+                .onSubmit(apply)
+            if let error { Text(error).font(Theme.mono(11)).foregroundColor(Theme.accent).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button("Annuler") { lib.creatingFolder = false }.buttonStyle(FlatButton()).keyboardShortcut(.cancelAction)
+                Button("Créer", action: apply).buttonStyle(FlatButton(active: true)).disabled(Renamer.clean(name).isEmpty)
+            }
+        }
+        .padding(20).frame(width: 420)
+        .background(Theme.panel).foregroundColor(Theme.ink)
+        .onAppear { focused = true }
+    }
+
+    private func apply() {
+        do { try lib.createFolder(name); lib.creatingFolder = false } catch { self.error = error.localizedDescription }
     }
 }
 
@@ -96,7 +207,8 @@ struct TrackList: View {
                             Text(t.folder).font(Theme.mono(10)).opacity(0.6).lineLimit(1)
                         }
                         if !t.tags.isEmpty {
-                            Text(Tags.summary(t)).font(Theme.mono(10)).foregroundColor(Theme.accent).lineLimit(1)
+                            Text(Tags.summary(t)).font(Theme.mono(10)).lineLimit(1)
+                                .foregroundColor(lib.selection.contains(t.id) ? Theme.ink : Theme.accent)
                                 .help(Tags.summary(t))
                         }
                     }
@@ -107,14 +219,22 @@ struct TrackList: View {
                     Text(clock(t.duration)).font(Theme.mono(11)).opacity(0.6)
                 }
                 .padding(.vertical, 3)
+                .itemProvider { TrackDrag.provider(t, lib) }
             }
             .scrollContentBackground(.hidden)
             .contextMenu(forSelectionType: Int.self) { ids in
                 if let id = ids.first {
-                    Button("Lire") { lib.play(id) }
-                    Button("Renommer…") { lib.askRename(id) }
+                    if ids.count == 1 {
+                        Button("Lire") { lib.play(id) }
+                        Button("Renommer…") { lib.askRename(id) }
+                    }
+                    Menu(ids.count == 1 ? "Déplacer vers" : "Déplacer les \(ids.count) morceaux vers") {
+                        ForEach(lib.folders.map(\.name), id: \.self) { f in
+                            Button(f.isEmpty ? "(racine)" : f) { lib.move(ids, to: f) }
+                        }
+                    }
                     Button("Afficher dans le Finder") {
-                        if let t = lib.track(id) { NSWorkspace.shared.activateFileViewerSelecting([t.audio]) }
+                        NSWorkspace.shared.activateFileViewerSelecting(ids.compactMap { lib.track($0)?.audio })
                     }
                 }
             } primaryAction: { ids in
@@ -207,7 +327,7 @@ struct LyricsPane: View {
     @AppStorage("lyricsSize") private var size = 15.0
 
     var body: some View {
-        if let t = lib.track(lib.selection) ?? lib.current {
+        if let t = lib.track(lib.selected) ?? (lib.selection.isEmpty ? lib.current : nil) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -250,7 +370,8 @@ struct LyricsPane: View {
             }
             .background(Theme.bg)
         } else {
-            Text("Choisis un morceau pour voir ses paroles").foregroundColor(Theme.muted)
+            Text(lib.selection.count > 1 ? "\(lib.selection.count) morceaux sélectionnés\nGlisse-les vers un dossier pour les déplacer"
+                : "Choisis un morceau pour voir ses paroles").multilineTextAlignment(.center).lineSpacing(6).foregroundColor(Theme.muted)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.bg)
         }
     }

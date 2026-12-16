@@ -17,6 +17,8 @@ Ou la construire soi-même, avec les seuls Command Line Tools d'Apple (pas besoi
 ## Utiliser
 
 - **Dossiers** : la racine choisie (par défaut `~/Downloads/RECUP SUNO`), un sous-dossier par ligne.
+- **Ranger** : glisser un ou plusieurs morceaux vers un dossier, chacun part avec son texte. Un nom déjà pris est numéroté, jamais écrasé. Depuis le Finder, les morceaux sont copiés.
+- **Créer, supprimer un dossier** : la suppression annonce le contenu, demande confirmation et passe par la corbeille.
 - **Paroles** : section « Lyrics » de `X.m4a.txt` ; les doublons `X (1).m4a` vont avec `X.m4a (1).txt`.
 - **Tags** : genre, voix et tempo tirés du style Suno. Le vocabulaire est dans `Sources/Refrain/Tags.swift`.
 - **Renommer** (⌘R) : le morceau et son texte ensemble, sans jamais écraser un fichier. ⌥⌘Z annule.

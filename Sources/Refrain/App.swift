@@ -18,6 +18,9 @@ struct RefrainCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("Choisir un dossier…") { lib.choose() }.keyboardShortcut("o")
+            Button("Nouveau dossier…") { lib.creatingFolder = true }.keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(lib.root == nil)
+            Button("Supprimer le dossier choisi…") { if let f = lib.folder { lib.askDelete(f) } }.disabled(!lib.canDeleteFolder)
             Button("Relire le dossier") { lib.reload() }.keyboardShortcut("r", modifiers: [.command, .shift])
         }
         CommandMenu("Morceau") {
@@ -26,8 +29,8 @@ struct RefrainCommands: Commands {
             Button("Suivant") { lib.step(1) }.keyboardShortcut(.rightArrow)
             Divider()
             Button("Renommer…") { lib.askRename() }.keyboardShortcut("r")
-                .disabled(lib.selection == nil && lib.currentID == nil)
-            Button("Annuler le dernier renommage") { lib.undo() }
+                .disabled(lib.selected == nil && (lib.currentID == nil || !lib.selection.isEmpty))
+            Button("Annuler le dernier renommage ou déplacement") { lib.undo() }
                 .keyboardShortcut("z", modifiers: [.command, .option]).disabled(!lib.canUndo)
         }
     }

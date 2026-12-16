@@ -90,17 +90,24 @@ enum Scanner {
         return names
     }
 
-    static func scan(_ root: URL, id: (URL) -> Int) throws -> [Track] {
+    static func isDirectory(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+    }
+
+    static func scan(_ root: URL) throws -> (tracks: [Track], folders: [String]) {
         // Échoue clairement si le dossier est absent ou refusé par macOS.
         _ = try FileManager.default.contentsOfDirectory(atPath: root.path)
         var byFolder: [URL: [URL]] = [:]
+        var folders: [String] = []
         var depth: [URL: Int] = [:]   // profondeur sous la racine, sûre même avec des liens symboliques
-        let walker = FileManager.default.enumerator(at: root.resolvingSymlinksInPath(), includingPropertiesForKeys: nil,
+        let walker = FileManager.default.enumerator(at: root.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isDirectoryKey],
                                                     options: [.skipsHiddenFiles, .skipsPackageDescendants])
         while let url = walker?.nextObject() as? URL {
             let dir = url.deletingLastPathComponent()
             byFolder[dir, default: []].append(url)
-            depth[dir] = (walker?.level ?? 1) - 1
+            let level = walker?.level ?? 1
+            depth[dir] = level - 1
+            if isDirectory(url) { folders.append(url.pathComponents.suffix(level).joined(separator: "/")) }
         }
         var tracks: [Track] = []
         for (dir, files) in byFolder {
@@ -114,13 +121,13 @@ enum Scanner {
                 let sheet = text.map(Sheet.read) ?? Sheet()
                 let file = audio.deletingPathExtension().lastPathComponent
                 let tags = Tags.read(sheet.style)
-                tracks.append(Track(id: id(audio), audio: audio, text: text, folder: folder,
+                tracks.append(Track(id: 0, audio: audio, text: text, folder: folder,
                                     name: Track.displayName(file: file, title: sheet.title),
                                     lyrics: sheet.lyrics, style: sheet.style, duration: sheet.duration,
                                     tags: tags.tags, bpm: tags.bpm))
             }
         }
-        return tracks.sorted(by: order)
+        return (tracks.sorted(by: order), folders)
     }
 
     static func order(_ a: Track, _ b: Track) -> Bool {
