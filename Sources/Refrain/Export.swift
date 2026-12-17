@@ -23,7 +23,7 @@ enum Exporter {
                         progress: @escaping Progress, cancelled: @escaping () -> Bool) throws -> Exported {
         try staged(in: dir) { tmp in
             let ext = format.rawValue
-            let name = freeName(job.name, in: dir) { ["\($0).\(ext)", "\($0).txt", "\($0).cue"] }
+            let name = freeName(job.name, in: dir) { ["\($0).\(ext)", "\($0) - tracklist.txt", "\($0).cue"] }
             let audio = tmp.appendingPathComponent("\(name).\(ext)")
             var writer: Writer? = try Writer(audio, format)
             let mix = try Mixer.mix(job.tracks.map(\.audio), hints: job.tracks.map(\.bpm), fade: fade, level: level, automix: automix, to: writer!, progress: { p in
@@ -38,14 +38,14 @@ enum Exporter {
                 return s
             }
             try ("\(job.name)\nDurée : \(stamp(total))\n\n" + list.joined(separator: "\n") + "\n")
-                .write(to: tmp.appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
+                .write(to: tmp.appendingPathComponent("\(name) - tracklist.txt"), atomically: true, encoding: .utf8)
             if starts.count <= 99 {       // limite du format CUE
                 try cue(name: job.name, file: audio.lastPathComponent, starts: starts, tracks: tracks)
                     .write(to: tmp.appendingPathComponent("\(name).cue"), atomically: true, encoding: .utf8)
             }
             let joins = tracks.count - 1, synced = mix.synced.filter { $0 }.count
             return Exported(url: dir.appendingPathComponent("\(name).\(ext)"),
-                            note: automix.sync && joins > 0 ? "\(synced) enchaînement\(synced > 1 ? "s" : "") calé\(synced > 1 ? "s" : "") sur \(joins). Le détail est dans la tracklist." : "")
+                            note: "Tracklist : \(name) - tracklist.txt" + (automix.sync && joins > 0 ? "\n\(synced) enchaînement\(synced > 1 ? "s" : "") calé\(synced > 1 ? "s" : "") sur \(joins), détail dans la tracklist." : ""))
         }
     }
 

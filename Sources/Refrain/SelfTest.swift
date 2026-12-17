@@ -211,7 +211,9 @@ enum SelfTest {
                    abs(a.frames - want) < 5000 && a.peak < 0.99)
             } catch { ok("mixtape \(f) : \(error.localizedDescription)", false) }
         }
-        print((try? String(contentsOf: work.appendingPathComponent("Essai- mix.txt"), encoding: .utf8)) ?? "✗ tracklist")
+        let text = (try? String(contentsOf: work.appendingPathComponent("Essai- mix - tracklist.txt"), encoding: .utf8)) ?? ""
+        print(text)
+        ok("tracklist complète", list.allSatisfy { text.contains(" \($0.name)") })
         do {
             let url = try Exporter.mixxx(job, in: work, progress: { _, _ in }, cancelled: { false }).url
             let files = try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()

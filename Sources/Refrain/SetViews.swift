@@ -202,7 +202,7 @@ struct ExportSheet: View {
                       sort ? "Les morceaux sans rythme net ouvrent, puis le tempo monte. Ton set garde son ordre." : nil]
                     .compactMap { $0 }.joined(separator: " ")).foregroundColor(Theme.muted)
             }
-            note("La tracklist minutée est écrite à côté, en .txt et en .cue. Les silences de début et de fin sont coupés.")
+            note("La tracklist minutée est écrite à côté : « … - tracklist.txt », et en .cue. Les silences de début et de fin sont coupés.")
         }
     }
 
