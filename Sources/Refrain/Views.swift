@@ -15,7 +15,10 @@ struct ContentView: View {
             if lib.root == nil { Welcome() } else {
                 HSplitView {
                     FolderList().frame(minWidth: 210, idealWidth: 230, maxWidth: 260)
-                    TrackList().frame(minWidth: 280, idealWidth: 380, maxWidth: 460)
+                    ZStack {      // conteneur fixe : les colonnes gardent leur largeur
+                        if let set = lib.currentSet { SetView(set: set).id(set.id) } else { TrackList() }
+                    }
+                    .frame(minWidth: 280, idealWidth: 380, maxWidth: 460)
                     LyricsPane().frame(minWidth: 320, idealWidth: 480, maxWidth: .infinity)
                 }
                 .frame(maxHeight: .infinity)
@@ -29,7 +32,8 @@ struct ContentView: View {
         .font(Theme.mono())
         .tint(Theme.accent)
         .sheet(item: $lib.renaming) { RenameSheet(track: $0).environmentObject(lib) }
-        .sheet(isPresented: $lib.creatingFolder) { NewFolderSheet().environmentObject(lib) }
+        .sheet(item: $lib.naming) { NameSheet(request: $0).environmentObject(lib) }
+        .sheet(item: $lib.exporting) { ExportSheet(job: $0).environmentObject(lib) }
         .alert("Refrain", isPresented: Binding(get: { lib.message != nil }, set: { if !$0 { lib.message = nil } })) {
             Button("OK") {}
         } message: { Text(lib.message ?? "") }
@@ -53,19 +57,27 @@ struct FolderList: View {
         VStack(spacing: 0) {
             List(selection: $lib.folder) {
                 FolderRow(name: Library.all, title: "Tous les morceaux", count: lib.tracks.count).tag(Optional(Library.all))
-                ForEach(lib.folders, id: \.name) { f in
-                    FolderRow(name: f.name, title: f.name.isEmpty ? "(racine)" : f.name, count: f.count).tag(Optional(f.name))
-                }
+                Section {
+                    ForEach(lib.sets, id: \.key) { s in      // même type que la sélection, sinon la ligne n'est pas cliquable
+                        FolderRow(name: Library.key(s), title: s.name, count: s.items.count, set: s).tag(Optional(Library.key(s)))
+                    }
+                } header: { Text("Sets").font(Theme.mono(11, .bold)).foregroundColor(Theme.accent) }
+                Section {
+                    ForEach(lib.folders, id: \.name) { f in
+                        FolderRow(name: f.name, title: f.name.isEmpty ? "(racine)" : f.name, count: f.count).tag(Optional(f.name))
+                    }
+                } header: { Text("Dossiers").font(Theme.mono(11, .bold)).foregroundColor(Theme.accent) }
             }
             .scrollContentBackground(.hidden)
-            .onDeleteCommand { if let f = lib.folder { lib.askDelete(f) } }
+            .onDeleteCommand { lib.askDeleteChosen() }
             Rule()
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Button("+ Dossier") { lib.creatingFolder = true }.help("Créer un dossier (⇧⌘N)")
-                    Button("Supprimer…") { if let f = lib.folder { lib.askDelete(f) } }.disabled(!lib.canDeleteFolder)
-                        .help("Mettre le dossier choisi à la corbeille, après confirmation")
+                    Button("+ Set") { lib.askSet() }.help("Créer un set, une liste ordonnée de morceaux (⌘N)")
+                    Button("+ Dossier") { lib.askFolder() }.help("Créer un dossier (⇧⌘N)")
                 }
+                Button("Supprimer…") { lib.askDeleteChosen() }.disabled(!lib.canDeleteFolder)
+                    .help("Supprimer le set ou le dossier choisi, après confirmation")
                 HStack(spacing: 6) {
                     Button("Ouvrir…") { lib.choose() }.help(lib.root?.path ?? "")
                     Button("Relire") { lib.reload() }.disabled(lib.loading).help("Relire le contenu du dossier (⇧⌘R)")
@@ -74,6 +86,12 @@ struct FolderList: View {
             .buttonStyle(FlatButton()).padding(10).frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Theme.panel)
+        .background(EmptyView().alert("Supprimer le set « \(lib.deletingSet?.name ?? "") » ?",
+                isPresented: Binding(get: { lib.deletingSet != nil }, set: { if !$0 { lib.deletingSet = nil } }),
+                presenting: lib.deletingSet) { s in
+            Button("Supprimer le set", role: .destructive) { lib.deleteSet(s.id) }
+            Button("Annuler", role: .cancel) {}
+        } message: { _ in Text("Seule la liste disparaît. Les morceaux restent dans leurs dossiers.") })
         .alert("Supprimer « \(lib.deleting?.folder ?? "") » ?",
                isPresented: Binding(get: { lib.deleting != nil }, set: { if !$0 { lib.deleting = nil } }),
                presenting: lib.deleting) { d in
@@ -92,6 +110,7 @@ struct FolderRow: View {
     let name: String
     let title: String
     let count: Int
+    var set: DJSet? = nil
     @Local private var targeted = false
 
     var body: some View {
@@ -104,14 +123,28 @@ struct FolderRow: View {
         if name == Library.all { row } else {
             row.foregroundColor(targeted ? Theme.bg : Theme.ink)
                 .background(Rectangle().fill(targeted ? Theme.accent : .clear).padding(.horizontal, -6))
-                .onDrop(of: [TrackDrag.type, .fileURL], isTargeted: $targeted) { TrackDrag.receive($0, in: name, lib) }
-                .contextMenu {
-                    Button("Afficher dans le Finder") { if let u = lib.url(of: name) { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
-                    if !name.isEmpty {
-                        Divider()
-                        Button("Supprimer…", role: .destructive) { lib.askDelete(name) }
-                    }
+                .onDrop(of: set == nil ? [TrackDrag.type, .fileURL] : [TrackDrag.type], isTargeted: $targeted) {
+                    TrackDrag.receive($0, in: name, set: set?.id, lib)
                 }
+                .contextMenu {
+                    Button("Mixtape…") { lib.export(.mixtape, folder: name) }.disabled(count == 0)
+                    Button("Exporter pour Mixxx…") { lib.export(.mixxx, folder: name) }.disabled(count == 0)
+                    Divider()
+                    if let set {
+                        Button("Renommer le set…") { lib.askRenameSet(set) }
+                        Button("Supprimer le set…", role: .destructive) { lib.deletingSet = set }
+                    } else { folderMenu }
+                }
+        }
+    }
+
+    @ViewBuilder private var folderMenu: some View {
+        Button("Créer un set avec ce dossier…") { lib.askSet(with: lib.tracks.filter { $0.folder == name }, name: title) }
+            .disabled(count == 0)
+        Button("Afficher dans le Finder") { if let u = lib.url(of: name) { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
+        if !name.isEmpty {
+            Divider()
+            Button("Supprimer…", role: .destructive) { lib.askDelete(name) }
         }
     }
 }
@@ -132,7 +165,7 @@ enum TrackDrag {
         return p
     }
 
-    static func receive(_ providers: [NSItemProvider], in folder: String, _ lib: Library) -> Bool {
+    static func receive(_ providers: [NSItemProvider], in folder: String, set: UUID?, _ lib: Library) -> Bool {
         var ids = Set<Int>(), urls: [URL] = []
         let group = DispatchGroup(), lock = NSLock()
         for p in providers {
@@ -151,38 +184,9 @@ enum TrackDrag {
             }
         }
         group.notify(queue: .main) {
-            if !ids.isEmpty { lib.move(ids, to: folder) } else if !urls.isEmpty { lib.drop(urls, to: folder) }
+            if let set { lib.add(ids, to: set) } else if !ids.isEmpty { lib.move(ids, to: folder) } else if !urls.isEmpty { lib.drop(urls, to: folder) }
         }
         return !providers.isEmpty
-    }
-}
-
-struct NewFolderSheet: View {
-    @EnvironmentObject var lib: Library
-    @Local private var name = ""
-    @Local private var error: String? = nil
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Nouveau dossier").font(Theme.mono(14, .bold))
-            TextField("Nom du dossier", text: $name).textFieldStyle(.plain).font(Theme.mono(14)).focused($focused)
-                .padding(8).background(Theme.bg).overlay(Rectangle().stroke(Theme.accent, lineWidth: 1))
-                .onSubmit(apply)
-            if let error { Text(error).font(Theme.mono(11)).foregroundColor(Theme.accent).fixedSize(horizontal: false, vertical: true) }
-            HStack {
-                Spacer()
-                Button("Annuler") { lib.creatingFolder = false }.buttonStyle(FlatButton()).keyboardShortcut(.cancelAction)
-                Button("Créer", action: apply).buttonStyle(FlatButton(active: true)).disabled(Renamer.clean(name).isEmpty)
-            }
-        }
-        .padding(20).frame(width: 420)
-        .background(Theme.panel).foregroundColor(Theme.ink)
-        .onAppear { focused = true }
-    }
-
-    private func apply() {
-        do { try lib.createFolder(name); lib.creatingFolder = false } catch { self.error = error.localizedDescription }
     }
 }
 
@@ -227,6 +231,11 @@ struct TrackList: View {
                     if ids.count == 1 {
                         Button("Lire") { lib.play(id) }
                         Button("Renommer…") { lib.askRename(id) }
+                    }
+                    Menu("Ajouter au set") {
+                        ForEach(lib.sets) { s in Button(s.name) { lib.add(ids, to: s.id) } }
+                        if !lib.sets.isEmpty { Divider() }
+                        Button("Nouveau set…") { lib.askSet(with: lib.visible.filter { ids.contains($0.id) }) }
                     }
                     Menu(ids.count == 1 ? "Déplacer vers" : "Déplacer les \(ids.count) morceaux vers") {
                         ForEach(lib.folders.map(\.name), id: \.self) { f in
@@ -370,7 +379,7 @@ struct LyricsPane: View {
             }
             .background(Theme.bg)
         } else {
-            Text(lib.selection.count > 1 ? "\(lib.selection.count) morceaux sélectionnés\nGlisse-les vers un dossier pour les déplacer"
+            Text(lib.selection.count > 1 ? "\(lib.selection.count) morceaux sélectionnés\nGlisse-les vers un set ou un dossier"
                 : "Choisis un morceau pour voir ses paroles").multilineTextAlignment(.center).lineSpacing(6).foregroundColor(Theme.muted)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.bg)
         }

@@ -1,7 +1,16 @@
 import AppKit
 
 final class Library: ObservableObject {
-    @Published private(set) var tracks: [Track] = []
+    @Published private(set) var tracks: [Track] = [] {
+        didSet { byPath = Dictionary(tracks.map { ($0.audio.path, $0) }, uniquingKeysWith: { a, _ in a }) }
+    }
+    private(set) var byPath: [String: Track] = [:]
+    @Published var sets: [DJSet] = [] {
+        didSet {
+            guard ready, sets != oldValue else { return }
+            do { try SetFile.save(sets, to: setsURL) } catch { message = "Les sets n'ont pas pu être enregistrés : \(error.localizedDescription)" }
+        }
+    }
     @Published private(set) var folderNames: Set<String> = []   // sans la racine
     @Published private(set) var root: URL?
     @Published private(set) var loading = false
@@ -12,7 +21,9 @@ final class Library: ObservableObject {
     @Published var selection: Set<Int> = []
     @Published var message: String?
     @Published var renaming: Track?
-    @Published var creatingFolder = false
+    @Published var naming: NameRequest?
+    @Published var exporting: ExportJob?
+    @Published var deletingSet: DJSet?
     @Published var deleting: Deletion?
     @Published private var undos: [[Undo]] = []   // un geste = un groupe
 
@@ -21,11 +32,18 @@ final class Library: ObservableObject {
     private var queue: [Int] = []
     private var ids: [String: Int] = [:]
     private var scanCount = 0
+    private let setsURL: URL
+    private var ready = false     // rien n'est enregistré pendant le chargement
 
     private struct Undo { let id: Int; let audio: URL; let text: URL?; let folder: String }
     struct Deletion { let folder: String; let contents: FolderContents }
 
-    init() {
+    init(setsURL: URL = SetFile.standard) {
+        self.setsURL = setsURL
+        let loaded = SetFile.load(setsURL)
+        sets = loaded.sets
+        message = loaded.problem
+        ready = true
         player.onEnd = { [weak self] in self?.step(1) }
     }
 
@@ -83,7 +101,8 @@ final class Library: ObservableObject {
         tracks = list.map { var t = $0; t.id = id(for: t.audio); return t }
         selection = selection.filter { track($0) != nil }
         if currentID != nil, track(currentID) == nil { player.stop(); currentID = nil }
-        if let f = folder, f != Library.all, !folders.contains(where: { $0.name == f }) { folder = Library.all }
+        healSets()
+        if let f = folder, f != Library.all, currentSet == nil, !folders.contains(where: { $0.name == f }) { folder = Library.all }
     }
 
     private func id(for url: URL) -> Int {
@@ -106,6 +125,7 @@ final class Library: ObservableObject {
     }
 
     var visible: [Track] {
+        if let s = currentSet { return tracks(of: s) }
         let q = search.trimmingCharacters(in: .whitespaces)
         return tracks.filter { t in
             (folder == nil || folder == Library.all || t.folder == folder)
@@ -196,6 +216,38 @@ final class Library: ObservableObject {
 
     var canDeleteFolder: Bool { folder.map { !$0.isEmpty && $0 != Library.all } ?? false }
 
+    func askDeleteChosen() {
+        if let s = currentSet { deletingSet = s } else if let f = folder { askDelete(f) }
+    }
+
+    func askFolder() {
+        naming = NameRequest(title: "Nouveau dossier", button: "Créer") { [weak self] in try self?.createFolder($0) }
+    }
+
+    func askSet(with list: [Track] = [], name: String = "") {
+        naming = NameRequest(title: list.isEmpty ? "Nouveau set" : "Nouveau set avec \(list.count) morceau\(list.count > 1 ? "x" : "")",
+                             button: "Créer", initial: name) { [weak self] in
+            guard let self else { return }
+            self.folder = Library.key(try self.createSet($0, with: list))
+        }
+    }
+
+    func askRenameSet(_ s: DJSet) {
+        naming = NameRequest(title: "Renommer le set", button: "Renommer", initial: s.name) { [weak self] in try self?.renameSet(s.id, to: $0) }
+    }
+
+    /// Le set ou le dossier demandé, sinon celui qui est ouvert.
+    func export(_ kind: ExportJob.Kind, folder f: String? = nil) {
+        let key = f ?? folder
+        if let s = sets.first(where: { Library.key($0) == key }) {
+            let list = tracks(of: s)
+            exporting = ExportJob(kind: kind, name: s.name, tracks: list, missing: s.items.count - list.count)
+        } else if let key, key != Library.all {
+            let name = key.isEmpty ? (root?.lastPathComponent ?? "Racine") : (key as NSString).lastPathComponent
+            exporting = ExportJob(kind: kind, name: name, tracks: tracks.filter { $0.folder == key })
+        }
+    }
+
     /// Compte ce qui est réellement sur le disque, puis demande confirmation.
     func askDelete(_ folder: String) {
         guard !folder.isEmpty, folder != Library.all, let dir = url(of: folder) else { return }
@@ -285,8 +337,10 @@ final class Library: ObservableObject {
         t.folder = folder
         t.name = Track.displayName(file: audio.deletingPathExtension().lastPathComponent,
                                    title: text.map { Sheet.read($0).title } ?? "")
-        tracks[i] = t
-        tracks.sort(by: Scanner.order)
+        var all = tracks
+        all[i] = t
+        tracks = all.sorted(by: Scanner.order)
+        followInSets(old.audio, t)
         // Le lecteur garde l'ancien chemin : le rebrancher au même endroit.
         if currentID == t.id { player.load(t, at: player.time, play: player.playing) }
         if loading { reload() }

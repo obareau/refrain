@@ -19,6 +19,215 @@ enum SelfTest {
         } catch { print("✗ \(error)"); return 1 }
     }
 
+    /// Mesure le tempo de tout un dossier, en lecture seule, et le compare au BPM demandé à Suno.
+    static func tempo(_ path: String) -> Int32 {
+        guard let list = try? Scanner.scan(URL(fileURLWithPath: path)).tracks else { return 1 }
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: list.count) { i in
+            let t = list[i]
+            // Les courbes sont gardées d'une fois sur l'autre, pour essayer vite plusieurs réglages.
+            let cache = UserDefaults.standard.string(forKey: "curves").map { URL(fileURLWithPath: $0).appendingPathComponent("\(i)") }
+            var a = Analysis()
+            if let cache, let d = try? Data(contentsOf: cache) {
+                a.onsets = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+                a.end = a.onsets.count * Onsets.hop
+            } else {
+                guard let fresh = try? Analysis.run(t.audio, rhythm: true, cancelled: { false }) else { return }
+                a = fresh
+                if let cache { try? a.onsets.withUnsafeBytes { Data($0) }.write(to: cache) }
+            }
+            let g = Tempo.global(a.onsets, hint: t.bpm), n = a.onsets.count
+            let full = g.flatMap { Tempo.grid(a.onsets, 0..<n, $0.bpm) }
+            // Fiabilité : la grille de la première moitié, prolongée, tombe-t-elle sur celle de la seconde ?
+            let one = g.flatMap { Tempo.grid(a.onsets, 0..<n / 2, $0.bpm) }, two = g.flatMap { Tempo.grid(a.onsets, n / 2..<n, $0.bpm) }
+            var gap = ""
+            if let one, let two {
+                let mid = Double(n / 2 * Onsets.hop)
+                func near(_ p: Pulse) -> Double { p.beat + ((mid - p.beat) / p.period).rounded() * p.period }
+                var d = (near(one) - near(two)) / two.period
+                d -= d.rounded()
+                gap = String(format: "%.0f", d * two.period / 48)
+            }
+            lock.lock()
+            print(String(format: "%d\t%.1f\t%.3f\t%.3f\t", t.bpm ?? 0, g?.bpm ?? 0, g?.strength ?? 0, full?.bpm ?? 0) + gap + "\t" + t.folder + "/" + t.name)
+            lock.unlock()
+        }
+        return 0
+    }
+
+    /// Un rythme de synthèse : grosse caisse sur les temps, charley à contretemps.
+    private static func drums(_ bpm: Double, seconds: Double, left: Bool, offset: Double, to url: URL) throws {
+        let w = try Writer(url, .flac), n = Int(seconds * 48000), beat = 60 / bpm * 48000
+        var s = [Float](repeating: 0, count: 2 * n), seed: UInt32 = 1
+        for i in 0..<n {
+            let x = Double(i) / beat + offset, f = x - x.rounded(.down), t = f * beat / 48000, h = (f - 0.5) * beat / 48000
+            var v = t < 0.15 ? Float(sin(2 * .pi * 60 * t) * exp(-t * 25)) * 0.7 : 0
+            seed = seed &* 1664525 &+ 1013904223
+            if h >= 0, h < 0.04 { v += Float(Int32(bitPattern: seed)) / Float(Int32.max) * 0.15 * Float(exp(-h * 90)) }
+            s[2 * i + (left ? 0 : 1)] = v
+        }
+        try w.write(s)
+    }
+
+    /// Décalage gauche/droite en millisecondes sur un passage, par corrélation des enveloppes.
+    static func lag(_ s: [Float], from: Int, to: Int, reach: Int = 240) -> Int {
+        func envelope(_ c: Int) -> [Float] {
+            stride(from: from, to: to - 48, by: 48).map { i in (i..<i + 48).reduce(Float(0)) { max($0, abs(s[2 * $1 + c])) } }
+        }
+        let l = envelope(0), r = envelope(1)
+        func score(_ d: Int) -> Float { (reach..<max(reach, l.count - reach)).reduce(0) { $0 + l[$1] * r[$1 + d] } }
+        return (-reach...reach).max { score($0) < score($1) }!
+    }
+
+    /// Contrôle du calage sur de vrais morceaux, en lecture seule : chaque paire voisine
+    /// par tempo est mixée avec un morceau à gauche et l'autre à droite.
+    static func joins(_ path: String) -> Int32 {
+        guard let all = try? Scanner.scan(URL(fileURLWithPath: path)).tracks else { return 1 }
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("refrain-joins-\(getpid())")
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        var bpm = [Double?](repeating: nil, count: all.count)
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: all.count) { i in
+            guard let a = try? Analysis.run(all[i].audio, rhythm: true, cancelled: { false }), let t = Tempo.global(a.onsets, hint: all[i].bpm) else { return }
+            lock.lock(); bpm[i] = t.strength >= Planner.clear ? t.bpm : nil; lock.unlock()
+        }
+        let order = Planner.order(bpm)
+        DispatchQueue.concurrentPerform(iterations: max(0, order.count - 1)) { k in
+            let pair = [all[order[k]], all[order[k + 1]]], m = work.appendingPathComponent("\(k).flac")
+            let solo = [0, 1].map { work.appendingPathComponent("\(k)-\($0).flac") }
+            defer { (solo + [m]).forEach { try? FileManager.default.removeItem(at: $0) } }
+            do {
+                for side in 0...1 {
+                    let w = try Writer(solo[side], .flac)
+                    try Decoder.read(pair[side].audio) { s in
+                        var o = [Float](repeating: 0, count: s.count)
+                        for i in 0..<s.count / 2 { o[2 * i + side] = (s[2 * i] + s[2 * i + 1]) / 2 }
+                        try w.write(o)
+                    }
+                }
+                var w: Writer? = try Writer(m, .flac)
+                let r = try Mixer.mix(solo, hints: pair.map(\.bpm), fade: 8, level: true, automix: Automix(sort: false, sync: true, trim: true), to: w!, progress: { _ in }, cancelled: { false })
+                w = nil
+                var line = String(format: "%.1f\t%.1f\t", bpm[order[k]] ?? 0, bpm[order[k + 1]] ?? 0)
+                if r.synced[1] {
+                    var curves = [Onsets(), Onsets()], at = 0
+                    let from = r.starts[1], to = from + 8 * 48000
+                    try Decoder.read(m) { s in
+                        for c in 0...1 {
+                            var o: [Float] = []
+                            for i in 0..<s.count / 2 where (from..<to).contains(at + i) { o += [s[2 * i + c], s[2 * i + c]] }
+                            if !o.isEmpty { o.withUnsafeBufferPointer { curves[c].feed($0) } }
+                        }
+                        at += s.count / 2
+                    }
+                    // Phase de chaque côté à la pulsation commune ; fiable seulement si les deux côtés battent nettement.
+                    let x = bpm[order[k]]!, y = bpm[order[k + 1]]!
+                    let z = y * [0.5, 1, 2].min { abs(log2(y * $0 / x)) < abs(log2(y * $1 / x)) }!
+                    let f = (x * z).squareRoot() / 6000
+                    let two = curves.map { c -> (Double, Double) in
+                        let v = Tempo.flatten(c.curve[...])
+                        var re = 0.0, im = 0.0, all = 1e-9
+                        for (i, u) in v.enumerated() { re += Double(u) * cos(2 * .pi * f * Double(i)); im += Double(u) * sin(2 * .pi * f * Double(i)); all += Double(u) }
+                        return (hypot(re, im) / all, atan2(im, re) / (2 * .pi))
+                    }
+                    var d = two[0].1 - two[1].1
+                    d -= d.rounded()
+                    let l = Tempo.flatten(curves[0].curve[...]), q = Tempo.flatten(curves[1].curve[...])
+                    func hit(_ d: Int) -> Float { (10..<min(l.count, q.count) - 10).reduce(0) { $0 + l[$1] * q[$1 + d] } }
+                    line += String(format: "calé\t%d ms\t%.0f ms\t%.2f %.2f", (-8...8).max { hit($0) < hit($1) }! * 10, d / f * 10, two[0].0, two[1].0)
+                } else { line += "simple\t\t" }
+                lock.lock(); print(line + "\t\(pair[0].name) → \(pair[1].name)"); lock.unlock()
+            } catch { print("✗", error.localizedDescription) }
+        }
+        return 0
+    }
+
+    private static func automix(_ work: URL, _ ok: (String, Bool) -> Void) {
+        let o = Planner.order([140, nil, 128, 71, 174, 130])
+        ok("ordre par tempo \(o)", o == [1, 2, 5, 0, 3, 4])
+        // Une note pure, lue 3 % plus vite, doit rester pure.
+        for hz in [440.0, 5000, 12000] {
+            var lane = Lane(start: 0, end: 96000); lane.fadeIn = 60000; lane.rateIn = 1.03; lane.settle()
+            let tone = (0..<96000).flatMap { i -> [Float] in let v = Float(sin(2 * .pi * hz * Double(i) / 48000)) * 0.5; return [v, v] }
+            var r = Resampler(lane), y: [Double] = []
+            tone.withUnsafeBufferPointer { b in
+                for c in stride(from: 0, to: b.count, by: 7000) { r.feed(UnsafeBufferPointer(rebasing: b[c..<min(b.count, c + 7000)])) { _, l, _ in y.append(Double(l)) } }
+            }
+            let w = 2 * cos(2 * .pi * hz * 1.03 / 48000)
+            let bad = (100..<50000).map { pow(y[$0 + 1] + y[$0 - 1] - w * y[$0], 2) }.reduce(0, +) / 49900
+            let dB = 10 * log10(bad / 6 / 0.125)
+            ok(String(format: "note de %.0f Hz accélérée : défauts à %.0f dB", hz, dB), dB < -70)
+        }
+        do {
+            for (x, y, calé) in [(128.0, 133.0, true), (140, 72, true), (126, 126, true), (120, 150, false)] {
+                let a = work.appendingPathComponent("a.flac"), b = work.appendingPathComponent("b.flac"), m = work.appendingPathComponent("m.flac")
+                try drums(x, seconds: 70, left: true, offset: 0.3, to: a); try drums(y, seconds: 70, left: false, offset: 0.77, to: b)
+                var w: Writer? = try Writer(m, .flac)
+                let r = try Mixer.mix([a, b], hints: [nil, nil], fade: 8, level: false, automix: Automix(sort: false, sync: true), to: w!, progress: { _ in }, cancelled: { false })
+                w = nil
+                var s: [Float] = []
+                try Decoder.read(m) { s += $0 }
+                let at = r.starts[1], first = lag(s, from: at + 48000, to: at + 4 * 48000), last = lag(s, from: at + 4 * 48000, to: at + 7 * 48000)
+                ok("\(Int(x)) → \(Int(y)) BPM : mesurés \(r.bpm.map { String(format: "%.1f", $0 ?? 0) }), \(r.synced[1] ? "calés, décalage \(first) puis \(last) ms" : "fondu simple")",
+                   r.synced[1] == calé && (!calé || (abs(first) <= 6 && abs(last) <= 6)))
+                let all = try Analysis.run(m, cancelled: { false })
+                ok("  durée \(all.frames / 48000) s, crête \(all.peak)", abs(all.frames / 48000 - 132) <= 3 && all.peak < 0.9)
+                for u in [a, b, m] { try FileManager.default.removeItem(at: u) }
+            }
+        } catch { ok("automix : \(error.localizedDescription)", false) }
+    }
+
+    private static func sets(_ lib: Library, _ file: URL, _ work: URL, _ ok: (String, Bool) -> Void) {
+        lib.player.stop()
+        let all = lib.tracks, pick = [all[0], all[1], all[2], all[3]]
+        guard let s = try? lib.createSet("Essai") else { ok("set créé", false); return }
+        lib.add([pick[0].id, pick[1].id], to: s.id); lib.add([pick[1].id, pick[2].id], to: s.id); lib.add([pick[3].id], to: s.id)
+        func names() -> [Int] { lib.tracks(of: lib.sets[0]).map(\.id) }
+        ok("ajout sans doublon, dans l'ordre", names() == pick.map(\.id))
+        ok("nom de set en double refusé", (try? lib.createSet("ESSAI")) == nil)
+        lib.shift([pick[3].audio.path], by: -1, in: s.id); lib.remove([pick[2].audio.path], from: s.id)
+        ok("monter, retirer", names() == [0, 1, 3].map { pick[$0].id })
+        try? lib.rename(pick[0], to: "Renommé dans un set")
+        ok("le set suit un renommage", names() == [0, 1, 3].map { pick[$0].id } && SetFile.load(file).sets == lib.sets)
+        lib.undo()
+        // Renommé hors de Refrain : retrouvé par l'identifiant Suno.
+        let t = lib.track(pick[1].id)!, moved = t.audio.deletingLastPathComponent().appendingPathComponent("Ailleurs.m4a")
+        let movedText = moved.appendingPathExtension("txt")
+        try? FileManager.default.moveItem(at: t.audio, to: moved); try? FileManager.default.moveItem(at: t.text!, to: movedText)
+        lib.reload(); while lib.loading { RunLoop.main.run(until: Date() + 0.1) }
+        ok("retrouvé après un renommage dans le Finder", lib.sets[0].items[1].path == moved.path && lib.tracks(of: lib.sets[0]).count == 3)
+        try? FileManager.default.moveItem(at: moved, to: t.audio); try? FileManager.default.moveItem(at: movedText, to: t.text!)
+        lib.reload(); while lib.loading { RunLoop.main.run(until: Date() + 0.1) }
+        ok("relu depuis le disque", SetFile.load(file).sets == lib.sets && lib.tracks(of: lib.sets[0]).count == 3)
+
+        let list = lib.tracks(of: lib.sets[0]), job = ExportJob(kind: .mixtape, name: "Essai: mix", tracks: list)
+        for f in AudioFormat.allCases {
+            do {
+                let url = try Exporter.mixtape(job, in: work, format: f, fade: 8, level: true, progress: { _, _ in }, cancelled: { false }).url
+                let a = try Analysis.run(url, cancelled: { false })
+                let want = try list.map { try Analysis.run($0.audio, cancelled: { false }) }.map { $0.end - $0.first }.reduce(0, +) - 16 * Decoder.rate
+                ok("mixtape \(url.lastPathComponent) : \(a.frames / Decoder.rate) s, \(String(format: "%.1f", a.lufs ?? 0)) LUFS, crête \(a.peak)",
+                   abs(a.frames - want) < 5000 && a.peak < 0.99)
+            } catch { ok("mixtape \(f) : \(error.localizedDescription)", false) }
+        }
+        print((try? String(contentsOf: work.appendingPathComponent("Essai- mix.txt"), encoding: .utf8)) ?? "✗ tracklist")
+        do {
+            let url = try Exporter.mixxx(job, in: work, progress: { _, _ in }, cancelled: { false }).url
+            let files = try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
+            let m3u = try String(contentsOf: url.appendingPathComponent("Essai- mix.m3u8"), encoding: .utf8)
+            print(m3u)
+            ok("dossier Mixxx : \(files.count) fichiers", files.count == 4 && files.filter { $0.hasSuffix(".flac") }.allSatisfy { m3u.contains("\n\($0)\n") })
+            let again = try Exporter.mixxx(job, in: work, progress: { _, _ in }, cancelled: { false }).url
+            ok("second export à part : \(again.lastPathComponent)", again != url)
+        } catch { ok("Mixxx : \(error.localizedDescription)", false) }
+        automix(work, ok)
+        let n = try? FileManager.default.contentsOfDirectory(atPath: work.path).count
+        let stopped = Result { try Exporter.mixtape(job, in: work, format: .m4a, fade: 8, level: true, progress: { _, _ in }, cancelled: { true }) }
+        if case .failure(is Cancelled) = stopped { ok("annulation sans trace", (try? FileManager.default.contentsOfDirectory(atPath: work.path).count) == n) } else { ok("annulation", false) }
+        if let keep = UserDefaults.standard.string(forKey: "keep") { try? FileManager.default.copyItem(at: work, to: URL(fileURLWithPath: keep)) }
+    }
+
     static func run(_ path: String) -> Int32 {
         setvbuf(stdout, nil, _IOLBF, 0)
         var failed: Int32 = 0
@@ -27,7 +236,12 @@ enum SelfTest {
         func exists(_ u: URL?) -> Bool { u.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
         func wait(_ s: Double) { RunLoop.main.run(until: Date() + s) }
 
-        let lib = Library()
+        // Des sets d'essai, jamais ceux de l'utilisateur.
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("refrain-essai-\(getpid())")
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        let setsURL = work.appendingPathComponent("sets.json")
+        let lib = Library(setsURL: setsURL)
         let volume = lib.player.volume
         lib.player.volume = 0
         defer { lib.player.volume = volume }   // le réglage est mémorisé : le rendre
@@ -110,6 +324,7 @@ enum SelfTest {
         lib.delete("")
         ok("la racine ne se supprime pas", exists(lib.root))
         ok("rien de perdu", (try? Scanner.scan(URL(fileURLWithPath: path)))?.tracks.filter { $0.text != nil }.count == count)
+        sets(lib, setsURL, work, ok)
         return failed
     }
 }

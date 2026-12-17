@@ -3,6 +3,8 @@ import Foundation
 /// Ce qu'on tire du fichier texte qui accompagne un morceau.
 struct Sheet {
     var title = ""
+    var artist = ""
+    var suno = ""
     var lyrics = ""
     var style = ""
     var duration: Double?
@@ -17,9 +19,13 @@ struct Sheet {
             lyrics = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return
         }
-        if let line = head.components(separatedBy: "\n").first(where: { $0.hasPrefix("Title:") }) {
-            title = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+        let lines = head.components(separatedBy: "\n")
+        func field(_ key: String) -> String {
+            lines.first { $0.hasPrefix(key) }?.dropFirst(key.count).trimmingCharacters(in: .whitespaces) ?? ""
         }
+        title = field("Title:")
+        artist = field("Artist:")
+        suno = field("Track ID:")
         if let start = head.range(of: "--- Lyrics ---") {
             var body = String(head[start.upperBound...])
             if let cover = body.range(of: "\nCover Art URL:", options: .backwards) {
@@ -54,6 +60,8 @@ struct Track: Identifiable, Equatable {
     var duration: Double?
     var tags: [String] = []
     var bpm: Int?
+    var artist = ""
+    var suno = ""
 
     static func == (a: Track, b: Track) -> Bool { a.id == b.id && a.audio == b.audio && a.text == b.text }
 
@@ -124,7 +132,7 @@ enum Scanner {
                 tracks.append(Track(id: 0, audio: audio, text: text, folder: folder,
                                     name: Track.displayName(file: file, title: sheet.title),
                                     lyrics: sheet.lyrics, style: sheet.style, duration: sheet.duration,
-                                    tags: tags.tags, bpm: tags.bpm))
+                                    tags: tags.tags, bpm: tags.bpm, artist: sheet.artist, suno: sheet.suno))
             }
         }
         return (tracks.sorted(by: order), folders)

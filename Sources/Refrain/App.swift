@@ -18,9 +18,14 @@ struct RefrainCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("Choisir un dossier…") { lib.choose() }.keyboardShortcut("o")
-            Button("Nouveau dossier…") { lib.creatingFolder = true }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Nouveau set…") { lib.askSet() }.keyboardShortcut("n").disabled(lib.root == nil)
+            Button("Nouveau dossier…") { lib.askFolder() }.keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(lib.root == nil)
-            Button("Supprimer le dossier choisi…") { if let f = lib.folder { lib.askDelete(f) } }.disabled(!lib.canDeleteFolder)
+            Button("Supprimer le set ou le dossier choisi…") { lib.askDeleteChosen() }.disabled(!lib.canDeleteFolder)
+            Divider()
+            Button("Mixtape…") { lib.export(.mixtape) }.keyboardShortcut("m", modifiers: [.command, .shift]).disabled(lib.folder == Library.all || lib.visible.isEmpty)
+            Button("Exporter pour Mixxx…") { lib.export(.mixxx) }.keyboardShortcut("e").disabled(lib.folder == Library.all || lib.visible.isEmpty)
+            Divider()
             Button("Relire le dossier") { lib.reload() }.keyboardShortcut("r", modifiers: [.command, .shift])
         }
         CommandMenu("Morceau") {
