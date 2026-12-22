@@ -34,6 +34,23 @@ struct Cassette: View {
         .aspectRatio(1.58, contentMode: .fit)
     }
 
+    static let coverSide = 1512
+    /// L'image de la cassette enregistrée, telle qu'à l'écran, en grand.
+    /// Carrée pour la pochette du fichier audio, que les lecteurs recadrent.
+    static func png(title: String, line: String, square: Bool = false) throws -> Data {
+        func draw() -> Data? {
+            MainActor.assumeIsolated {
+                let r = ImageRenderer(content: Cassette(title: title, line: line, seed: title, star: true, progress: 1)
+                    .frame(width: 224, height: 224 / 1.58).padding(14).frame(height: square ? 252 : nil).background(Theme.bg))
+                r.scale = square ? CGFloat(coverSide) / 252 : 8
+                return r.cgImage.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+            }
+        }
+        // SwiftUI ne dessine que sur le fil principal ; l'export tourne à côté.
+        guard let d = Thread.isMainThread ? draw() : DispatchQueue.main.sync(execute: draw) else { throw CocoaError(.fileWriteUnknown) }
+        return d
+    }
+
     private struct Hub: View, Equatable {
         var body: some View {
             Canvas { ctx, size in
@@ -72,7 +89,9 @@ private struct CassetteShell: View, Equatable {
             ctx.fill(Path(head), with: .color(cream))
             var text = ctx
             text.clip(to: Path(head.insetBy(dx: 5, dy: 0)))
-            text.draw(Text(title).font(Theme.mono(H * 0.095, .bold)).foregroundColor(Theme.bg),
+            // Un nom long s'écrit plus petit, plutôt que d'être coupé.
+            let fit = min(H * 0.095, max(H * 0.04, (head.width - 14) / (0.66 * CGFloat(max(1, title.count)))))
+            text.draw(Text(title).font(Theme.mono(fit, .bold)).foregroundColor(Theme.bg),
                       at: CGPoint(x: head.minX + 7, y: head.minY + H * 0.085), anchor: .leading)
             text.draw(Text(line).font(Theme.mono(H * 0.07)).foregroundColor(Theme.bg.opacity(0.7)),
                       at: CGPoint(x: head.minX + 7, y: head.minY + H * 0.195), anchor: .leading)

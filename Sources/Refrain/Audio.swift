@@ -275,7 +275,7 @@ enum Mixer {
 
 /// Tags d'un FLAC : remplace le bloc de commentaires, sans toucher au son.
 enum FlacTags {
-    static func write(_ tags: [(String, String)], to url: URL) throws {
+    static func write(_ tags: [(String, String)], cover: (png: Data, side: Int)? = nil, to url: URL) throws {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let bad = RenameError(message: "Le FLAC produit est inattendu : « \(url.lastPathComponent) ».")
         guard data.count > 8, data.prefix(4) == Data("fLaC".utf8) else { throw bad }
@@ -293,6 +293,14 @@ enum FlacTags {
         for (k, v) in tags { let b = Data("\(k)=\(v)".utf8); c += le(b.count) + b }
         guard c.count < 1 << 24 else { throw bad }
         blocks.insert((4, c), at: min(1, blocks.count))
+        if let cover {
+            // Bloc PICTURE : pochette de face (type 3), en PNG 24 bits.
+            func be(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).bigEndian) { Data($0) } }
+            let mime = Data("image/png".utf8)
+            let p = be(3) + be(mime.count) + mime + be(0) + be(cover.side) + be(cover.side) + be(24) + be(0) + be(cover.png.count) + cover.png
+            guard p.count < 1 << 24 else { throw bad }
+            blocks.insert((6, p), at: min(2, blocks.count))
+        }
         var out = Data("fLaC".utf8)
         for (i, b) in blocks.enumerated() {
             out.append(b.type | (i == blocks.count - 1 ? 0x80 : 0))

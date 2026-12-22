@@ -22,30 +22,44 @@ enum Exporter {
     static func mixtape(_ job: ExportJob, in dir: URL, format: AudioFormat, fade: Double, level: Bool, automix: Automix = Automix(),
                         progress: @escaping Progress, cancelled: @escaping () -> Bool) throws -> Exported {
         try staged(in: dir) { tmp in
-            let ext = format.rawValue
-            let name = freeName(job.name, in: dir) { ["\($0).\(ext)", "\($0) - tracklist.txt", "\($0).cue"] }
-            let audio = tmp.appendingPathComponent("\(name).\(ext)")
+            // Le zip part chez n'importe qui : pas de caractère refusé par Windows.
+            let name = freeName(portable(job.name), in: dir) { ["\($0).zip"] }
+            let box = tmp.appendingPathComponent("contenu", isDirectory: true)
+            try FileManager.default.createDirectory(at: box, withIntermediateDirectories: false)
+            let audio = box.appendingPathComponent("\(name).\(format.rawValue)")
             var writer: Writer? = try Writer(audio, format)
             let mix = try Mixer.mix(job.tracks.map(\.audio), hints: job.tracks.map(\.bpm), fade: fade, level: level, automix: automix, to: writer!, progress: { p in
-                progress(p, p < 0.4 ? (automix.on ? "Analyse des volumes et des rythmes…" : "Analyse des volumes…") : "Mixage…")
+                progress(p * 0.97, p < 0.4 ? (automix.on ? "Analyse des volumes et des rythmes…" : "Analyse des volumes…") : "Mixage…")
             }, cancelled: cancelled)
             let total = writer!.frames, starts = mix.starts, tracks = mix.order.map { job.tracks[$0] }
             writer = nil      // termine le fichier
-            if format == .flac { try FlacTags.write([("TITLE", job.name), ("GENRE", "Mixtape")], to: audio) }
+            // La cassette sert de visuel : en image dans le zip, et en pochette dans le son.
+            let line = "\(tracks.count) titre\(tracks.count > 1 ? "s" : "") · \(long(Double(total) / Double(Decoder.rate)))"
+            let cover = try Cassette.png(title: job.name, line: line, square: true)
+            var covered = true
+            if format == .flac {
+                try FlacTags.write([("TITLE", job.name), ("GENRE", "Mixtape")], cover: (cover, Cassette.coverSide), to: audio)
+            } else { covered = try M4ACover.write(cover, title: job.name, to: audio) }
             let list = tracks.indices.map { i -> String in
                 var s = "\(stamp(starts[i])) \(tracks[i].name)"
                 if automix.on { s += mix.bpm[i].map { "  [\(Int($0.rounded())) BPM\(mix.synced[i] ? ", calé" : "")]" } ?? "  [sans rythme net]" }
                 return s
             }
             try ("\(job.name)\nDurée : \(stamp(total))\n\n" + list.joined(separator: "\n") + "\n")
-                .write(to: tmp.appendingPathComponent("\(name) - tracklist.txt"), atomically: true, encoding: .utf8)
+                .write(to: box.appendingPathComponent("\(name) - tracklist.txt"), atomically: true, encoding: .utf8)
+            try lyrics(job.name, tracks: tracks, starts: starts)
+                .write(to: box.appendingPathComponent("\(name) - paroles.txt"), atomically: true, encoding: .utf8)
+            try Cassette.png(title: job.name, line: line).write(to: box.appendingPathComponent("\(name) - visuel.png"))
             if starts.count <= 99 {       // limite du format CUE
                 try cue(name: job.name, file: audio.lastPathComponent, starts: starts, tracks: tracks)
-                    .write(to: tmp.appendingPathComponent("\(name).cue"), atomically: true, encoding: .utf8)
+                    .write(to: box.appendingPathComponent("\(name).cue"), atomically: true, encoding: .utf8)
             }
+            let files = try FileManager.default.contentsOfDirectory(at: box, includingPropertiesForKeys: nil).sorted { $0.lastPathComponent < $1.lastPathComponent }
+            try Zip.write(files, folder: name, to: tmp.appendingPathComponent("\(name).zip"), progress: { progress(0.97 + 0.03 * $0, "Mise en zip…") }, cancelled: cancelled)
+            try FileManager.default.removeItem(at: box)
             let joins = tracks.count - 1, synced = mix.synced.filter { $0 }.count
-            return Exported(url: dir.appendingPathComponent("\(name).\(ext)"),
-                            note: "Tracklist : \(name) - tracklist.txt" + (automix.sync && joins > 0 ? "\n\(synced) enchaînement\(synced > 1 ? "s" : "") calé\(synced > 1 ? "s" : "") sur \(joins), détail dans la tracklist." : ""))
+            return Exported(url: dir.appendingPathComponent("\(name).zip"),
+                            note: "Dedans : la mixtape\(covered ? " avec la cassette en pochette" : ""), le visuel, les paroles, la tracklist." + (automix.sync && joins > 0 ? "\n\(synced) enchaînement\(synced > 1 ? "s" : "") calé\(synced > 1 ? "s" : "") sur \(joins), détail dans la tracklist." : ""))
         }
     }
 
@@ -90,6 +104,15 @@ enum Exporter {
         return out
     }
 
+    /// Les paroles de toute la mixtape, dans l'ordre où elle passe.
+    static func lyrics(_ name: String, tracks: [Track], starts: [Int]) -> String {
+        let songs = tracks.indices.map { i -> String in
+            let title = "\(i + 1). \(tracks[i].name)  [\(stamp(starts[i]))]"
+            return "\(title)\n\(String(repeating: "─", count: min(60, title.count)))\n\n\(tracks[i].lyrics.isEmpty ? "(pas de paroles)" : tracks[i].lyrics)"
+        }
+        return "\(name) — paroles\n\n\n" + songs.joined(separator: "\n\n\n") + "\n"
+    }
+
     static func stamp(_ frames: Int) -> String {
         let s = frames / Decoder.rate
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%02d:%02d", s / 60, s % 60)
@@ -112,6 +135,10 @@ enum Exporter {
         var s = s
         while s.utf8.count > 200 { s.removeLast() }
         return s
+    }
+
+    static func portable(_ s: String) -> String {
+        s.filter { !"\\?*\"<>|".contains($0) }.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
     }
 
     /// « Nom », sinon « Nom (1) »… : aucun fichier existant n'est remplacé.

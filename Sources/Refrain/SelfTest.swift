@@ -1,4 +1,5 @@
-import Foundation
+import AVFoundation
+import AppKit
 
 /// `Refrain --selftest <dossier>` : renomme pour de vrai, donc à lancer
 /// UNIQUEMENT sur une copie. `--scan <dossier>` ne fait que lire.
@@ -155,6 +156,16 @@ enum SelfTest {
         return 0
     }
 
+    /// Ouvre le zip avec l'outil de macOS, qui en vérifie les sommes de contrôle.
+    private static func unzip(_ zip: URL, _ work: URL) throws -> URL {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        p.arguments = ["-q", "-o", zip.path, "-d", work.appendingPathComponent("ouvert").path]
+        try p.run(); p.waitUntilExit()
+        guard p.terminationStatus == 0 else { throw CocoaError(.fileReadCorruptFile) }
+        return work.appendingPathComponent("ouvert/" + zip.deletingPathExtension().lastPathComponent)
+    }
+
     private static func automix(_ work: URL, _ ok: (String, Bool) -> Void) {
         let o = Planner.order([140, nil, 128, 71, 174, 130])
         ok("ordre par tempo \(o)", o == [1, 2, 5, 0, 3, 4])
@@ -216,14 +227,26 @@ enum SelfTest {
         let list = lib.tracks(of: lib.sets[0]), job = ExportJob(kind: .mixtape, name: "Essai: mix", tracks: list)
         for f in AudioFormat.allCases {
             do {
-                let url = try Exporter.mixtape(job, in: work, format: f, fade: 8, level: true, progress: { _, _ in }, cancelled: { false }).url
+                let zip = try Exporter.mixtape(job, in: work, format: f, fade: 8, level: true, progress: { _, _ in }, cancelled: { false }).url
+                let box = try unzip(zip, work), url = box.appendingPathComponent("\(box.lastPathComponent).\(f.rawValue)")
+                let inside = try FileManager.default.contentsOfDirectory(atPath: box.path)
+                ok("dans \(zip.lastPathComponent) : \(inside.sorted())", inside.count == 5)
+                let art = NSImage(contentsOf: box.appendingPathComponent("\(box.lastPathComponent) - visuel.png"))
+                ok("image de la cassette \(art?.representations.first?.pixelsWide ?? 0) × \(art?.representations.first?.pixelsHigh ?? 0)", (art?.representations.first?.pixelsWide ?? 0) > 1500)
+                let asset = AVURLAsset(url: url), meta = asset.metadata + asset.commonMetadata
+                let cover = meta.first { $0.commonKey == .commonKeyArtwork }?.dataValue.flatMap(NSBitmapImageRep.init(data:))
+                ok("pochette dans \(url.lastPathComponent) : \(cover?.pixelsWide ?? 0) × \(cover?.pixelsHigh ?? 0)", cover?.pixelsWide == Cassette.coverSide && cover?.pixelsHigh == Cassette.coverSide)
+                ok("titre dans le fichier", meta.contains { $0.commonKey == .commonKeyTitle && $0.stringValue == job.name })
+                let words = try String(contentsOf: box.appendingPathComponent("\(box.lastPathComponent) - paroles.txt"), encoding: .utf8)
+                ok("paroles de tous les morceaux", list.enumerated().allSatisfy { words.contains("\($0 + 1). \($1.name)  [") && ($1.lyrics.isEmpty || words.contains($1.lyrics)) })
                 let a = try Analysis.run(url, cancelled: { false })
                 let want = try list.map { try Analysis.run($0.audio, cancelled: { false }) }.map { $0.end - $0.first }.reduce(0, +) - 16 * Decoder.rate
                 ok("mixtape \(url.lastPathComponent) : \(a.frames / Decoder.rate) s, \(String(format: "%.1f", a.lufs ?? 0)) LUFS, crête \(a.peak)",
                    abs(a.frames - want) < 5000 && a.peak < 0.99)
             } catch { ok("mixtape \(f) : \(error.localizedDescription)", false) }
         }
-        let text = (try? String(contentsOf: work.appendingPathComponent("Essai- mix - tracklist.txt"), encoding: .utf8)) ?? ""
+        ok("nom de zip accepté par Windows", Exporter.portable("Été : « volume 2 » ?") == "Été : « volume 2 »" && Exporter.portable("a|b*...") == "ab")
+        let text = (try? String(contentsOf: work.appendingPathComponent("ouvert/Essai- mix/Essai- mix - tracklist.txt"), encoding: .utf8)) ?? ""
         print(text)
         ok("tracklist complète", list.allSatisfy { text.contains(" \($0.name)") })
         do {

@@ -52,7 +52,7 @@ struct SetView: View {
                 Text("\(set.items.count) morceau\(set.items.count > 1 ? "x" : "") · \(long(total))")
                     .font(Theme.mono(11)).foregroundColor(Theme.muted)
                 HStack(spacing: 6) {
-                    Button("Mixtape…") { lib.export(.mixtape) }.help("Un seul fichier audio, avec fondus enchaînés").disabled(set.items.isEmpty)
+                    Button("Mixtape…") { lib.export(.mixtape) }.help("Un zip prêt à envoyer : l'audio enchaîné, la cassette, les paroles").disabled(set.items.isEmpty)
                     Button("Pour Mixxx…") { lib.export(.mixxx) }.help("Un dossier de FLAC et sa playlist, dans l'ordre du set").disabled(set.items.isEmpty)
                     Button("Renommer") { lib.askRenameSet(set) }
                 }
@@ -175,6 +175,7 @@ struct ExportSheet: View {
                 note("Terminé : \(made.url.lastPathComponent)")
                 if !made.note.isEmpty { note(made.note) }
                 buttons("Fermer", close: { lib.exporting = nil }) {
+                    if mixtape { ShareLink("Envoyer…", item: made.url).labelStyle(.titleOnly).buttonStyle(FlatButton()).help("AirDrop, Mail, Messages…") }
                     Button("Afficher dans le Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([made.url])
                         lib.exporting = nil
@@ -230,7 +231,7 @@ struct ExportSheet: View {
                       sort ? "Les morceaux sans rythme net ouvrent, puis le tempo monte. Ton set garde son ordre." : nil]
                     .compactMap { $0 }.joined(separator: " ")).foregroundColor(Theme.muted)
             }
-            note("La tracklist minutée est écrite à côté : « … - tracklist.txt », et en .cue. Les silences de début et de fin sont coupés.")
+            note("Un seul zip, prêt à envoyer : la mixtape avec la cassette en pochette, le visuel, les paroles et la tracklist minutée. Les silences de début et de fin sont coupés.")
         }
     }
 
