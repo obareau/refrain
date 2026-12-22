@@ -8,6 +8,8 @@ final class Player: ObservableObject {
     @Published private(set) var time: Double = 0
     @Published private(set) var duration: Double = 0
     @Published var error: String?
+    /// Le son du morceau chargé, pour le sillon et les aiguilles ; nil tant qu'il se lit.
+    @Published private(set) var groove: Groove?
     @Published var volume: Float = UserDefaults.standard.object(forKey: "volume") == nil ? 1 : UserDefaults.standard.float(forKey: "volume") {
         didSet { av.volume = volume; UserDefaults.standard.set(volume, forKey: "volume") }
     }
@@ -21,6 +23,16 @@ final class Player: ObservableObject {
     /// l'oublie : AVPlayer ne prévient pas toujours de la fin d'un saut abandonné.
     private var pendingSeek: Int?
     private var seekCount = 0
+    private var loaded: Int?          // morceau dont `groove` est (ou sera) le son
+    private var reading: Flag?
+    private final class Flag { var off = false }
+
+    /// Position à l'instant même, pour ce qui bouge à chaque image.
+    var now: Double {
+        let t = av.currentTime().seconds
+        return pendingSeek == nil && t.isFinite ? t : time
+    }
+    func part(_ t: Double) -> Double { duration > 0 ? min(1, max(0, t / duration)) : 0 }
 
     init() {
         av.volume = volume
@@ -42,6 +54,7 @@ final class Player: ObservableObject {
         title = t.name
         duration = t.duration ?? 0
         time = start
+        read(t)
         let item = AVPlayerItem(url: t.audio)
         statusWatch = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
@@ -58,6 +71,30 @@ final class Player: ObservableObject {
         if play { av.play() } else { av.pause() }
         playing = play
         publish()
+    }
+
+    /// Lit le son entier en arrière-plan. Un morceau renommé ou déplacé garde le sien.
+    private func read(_ t: Track) {
+        guard loaded != t.id || (groove == nil && reading == nil) else { return }
+        reading?.off = true
+        groove = nil
+        loaded = t.id
+        let flag = Flag(), url = t.audio
+        reading = flag
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var g = Groove()
+            let ok = (try? Decoder.read(url) { s in
+                if flag.off { throw Cancelled() }
+                g.feed(s, sampleRate: Decoder.rate)
+            }) != nil
+            g.finish()
+            let result = g
+            DispatchQueue.main.async {
+                guard let self, self.reading === flag else { return }
+                self.reading = nil
+                if ok { self.groove = result }
+            }
+        }
     }
 
     func toggle() {
@@ -89,6 +126,8 @@ final class Player: ObservableObject {
         pendingSeek = nil
         av.replaceCurrentItem(with: nil)
         playing = false; time = 0; duration = 0
+        reading?.off = true
+        reading = nil; groove = nil; loaded = nil
         publish()
     }
 

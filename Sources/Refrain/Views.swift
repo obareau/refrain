@@ -19,14 +19,14 @@ struct ContentView: View {
                         if let set = lib.currentSet { SetView(set: set).id(set.id) } else { TrackList() }
                     }
                     .frame(minWidth: 280, idealWidth: 380, maxWidth: 460)
-                    LyricsPane().frame(minWidth: 320, idealWidth: 480, maxWidth: .infinity)
+                    LyricsPane().frame(minWidth: 376, idealWidth: 480, maxWidth: .infinity)
                 }
                 .frame(maxHeight: .infinity)
             }
             Rule()
-            Transport(player: lib.player)
+            Turntable(player: lib.player)
         }
-        .frame(minWidth: 860, minHeight: 480)
+        .frame(minWidth: 960, minHeight: 580)
         .background(Theme.bg)
         .foregroundColor(Theme.ink)
         .font(Theme.mono())
@@ -43,7 +43,8 @@ struct ContentView: View {
 struct Welcome: View {
     @EnvironmentObject var lib: Library
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 20) {
+            Sleeve(title: "Refrain", line: "aucun dossier ouvert").equatable().frame(width: 160, height: 160)
             Text("Choisis le dossier qui contient tes morceaux et leurs textes.").foregroundColor(Theme.muted)
             Button("Choisir un dossier…") { lib.choose() }.buttonStyle(FlatButton(active: true))
         }
@@ -114,7 +115,8 @@ struct FolderRow: View {
     @Local private var targeted = false
 
     var body: some View {
-        let row = HStack {
+        let row = HStack(spacing: 8) {
+            CrateIcon(count: count, set: set != nil).equatable()
             Text(title).font(Theme.mono(12)).lineLimit(1).help(title)
             Spacer()
             Text("\(count)").font(Theme.mono(11)).opacity(0.6)
@@ -203,8 +205,7 @@ struct TrackList: View {
             Rule()
             List(list, selection: $lib.selection) { t in
                 HStack(spacing: 8) {
-                    Image(systemName: "speaker.wave.2.fill").font(.system(size: 10))
-                        .opacity(t.id == lib.currentID ? 1 : 0).frame(width: 14)
+                    Sleeve(title: t.name, lit: t.id == lib.currentID).equatable().frame(width: 32, height: 32)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t.name).font(Theme.mono(12, t.id == lib.currentID ? .bold : .regular)).lineLimit(1)
                         if lib.folder == Library.all {
@@ -338,17 +339,23 @@ struct LyricsPane: View {
     var body: some View {
         if let t = lib.track(lib.selected) ?? (lib.selection.isEmpty ? lib.current : nil) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(t.name).font(Theme.mono(18, .bold)).lineLimit(2)
+                HStack(alignment: .top, spacing: 14) {
+                    SleeveAndRecord(track: t, onDeck: t.id == lib.currentID) { if t.id == lib.currentID { lib.toggle() } else { lib.play(t.id) } }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(t.name).font(Theme.mono(18, .bold)).lineLimit(3).help(t.name)
                         Text(t.audio.lastPathComponent).font(Theme.mono(10)).foregroundColor(Theme.muted)
                             .lineLimit(1).truncationMode(.middle).help(t.audio.path)
+                        Spacer(minLength: 0)
+                        HStack(spacing: 8) {
+                            Button("A−") { size = max(11, size - 1) }.help("Paroles plus petites")
+                            Button("A+") { size = min(32, size + 1) }.help("Paroles plus grandes")
+                            Button("Renommer") { lib.askRename(t.id) }.help("Renommer le morceau et ses paroles (⌘R)")
+                        }
+                        .fixedSize()
                     }
-                    Spacer()
-                    Button("A−") { size = max(11, size - 1) }.help("Paroles plus petites")
-                    Button("A+") { size = min(32, size + 1) }.help("Paroles plus grandes")
-                    Button("Renommer") { lib.askRename(t.id) }.help("Renommer le morceau et ses paroles (⌘R)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(height: 124)
                 .buttonStyle(FlatButton()).padding(16)
                 Rule()
                 ScrollView {
@@ -395,50 +402,6 @@ struct LyricsPane: View {
             out += a
         }
         return out
-    }
-}
-
-struct Transport: View {
-    @EnvironmentObject var lib: Library
-    @ObservedObject var player: Player
-    @Local private var drag: Double? = nil
-
-    var body: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 6) {
-                icon("backward.fill", "Précédent (⌘←)") { lib.step(-1) }.disabled(lib.currentID == nil)
-                Button { lib.toggle() } label: {
-                    Image(systemName: player.playing ? "pause.fill" : "play.fill").frame(width: 26, height: 18)
-                }
-                .buttonStyle(FlatButton(active: true)).help("Lecture / pause (espace)")
-                .accessibilityLabel(player.playing ? "Pause" : "Lecture")
-                .disabled(lib.tracks.isEmpty)
-                icon("forward.fill", "Suivant (⌘→)") { lib.step(1) }.disabled(lib.currentID == nil)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(player.error ?? lib.current?.name ?? "Rien en lecture").font(Theme.mono(11, .bold))
-                    .foregroundColor(player.error == nil ? Theme.ink : Theme.accent).lineLimit(1)
-                HStack(spacing: 8) {
-                    Text(clock(drag ?? player.time)).frame(width: 44, alignment: .trailing)
-                    Slider(value: Binding(get: { min(drag ?? player.time, max(player.duration, 1)) }, set: { v in
-                        if drag != nil { drag = v } else { player.seek(v) }
-                    }), in: 0...max(player.duration, 1)) { editing in
-                        if editing { drag = player.time } else if let d = drag { player.seek(d); drag = nil }
-                    }
-                    .controlSize(.small).disabled(lib.currentID == nil).accessibilityLabel("Position")
-                    Text(clock(player.duration)).frame(width: 44, alignment: .leading)
-                }
-                .font(Theme.mono(11)).foregroundColor(Theme.muted)
-            }
-            Image(systemName: "speaker.fill").font(.system(size: 10)).foregroundColor(Theme.muted)
-            Slider(value: $player.volume, in: 0...1).controlSize(.small).frame(width: 90).accessibilityLabel("Volume")
-        }
-        .padding(.horizontal, 16).padding(.vertical, 10).background(Theme.panel)
-    }
-
-    private func icon(_ name: String, _ help: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: name).frame(width: 18, height: 18) }
-            .buttonStyle(FlatButton()).help(help).accessibilityLabel(help)
     }
 }
 

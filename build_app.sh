@@ -4,7 +4,7 @@
 #   bash build_app.sh --install  → copie aussi dans ~/Applications
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD="$HERE/build"; APP="$BUILD/Refrain.app"; VERSION="1.2.1"
+BUILD="$HERE/build"; APP="$BUILD/Refrain.app"; VERSION="1.3.0"
 
 echo "▸ compilation (arm64 + x86_64)"
 # Deux compilations puis lipo : une seule passe universelle demanderait Xcode.

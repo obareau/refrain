@@ -3,6 +3,18 @@ import Foundation
 /// `Refrain --selftest <dossier>` : renomme pour de vrai, donc à lancer
 /// UNIQUEMENT sur une copie. `--scan <dossier>` ne fait que lire.
 enum SelfTest {
+    /// Lit le son d'un morceau comme la platine : temps de lecture et niveaux. Lecture seule.
+    static func groove(_ path: String) -> Int32 {
+        var g = Groove()
+        let start = Date()
+        do { try Decoder.read(URL(fileURLWithPath: path)) { g.feed($0, sampleRate: Decoder.rate) } } catch { print("✗", error.localizedDescription); return 1 }
+        g.finish()
+        let d = Double(g.left.count) / Double(Groove.rate)
+        print(String(format: "%.1f s de son lues en %.2f s", d, Date().timeIntervalSince(start)))
+        for f in [0.1, 0.3, 0.5, 0.7, 0.9] { print(String(format: "  à %.0f s : gauche %.1f dB, droite %.1f dB", d * f, g.level(d * f, right: false), g.level(d * f, right: true))) }
+        return g.wave.isEmpty ? 1 : 0
+    }
+
     static func scan(_ path: String) -> Int32 {
         do {
             let l = try Scanner.scan(URL(fileURLWithPath: path)).tracks

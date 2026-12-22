@@ -2,7 +2,7 @@
 
 Lecteur M4A natif pour macOS 13+, avec paroles, tags et renommage, pensé pour les exports Suno.
 
-![Refrain en lecture, paroles affichées](docs/screenshot.png)
+![Refrain en lecture : platine, vumètres, bac de disques et paroles](docs/screenshot.png)
 
 ## Installer
 
@@ -13,6 +13,14 @@ L'app est signée « ad hoc », sans notarisation Apple : macOS bloque la premi�
 Ou la construire soi-même, avec les seuls Command Line Tools d'Apple (pas besoin de Xcode) :
 
     bash build_app.sh --install    # → ~/Applications/Refrain.app
+
+## Les objets
+
+- **La platine** : chaque morceau est un 45 tours dont le sillon est gravé avec son vrai son. Le bras avance avec la lecture ; on pose l'aiguille où on veut, la sortir du disque met en pause. À côté du disque, le même sillon déroulé : clic ou glissé pour se déplacer.
+- **Les vumètres** : gauche et droite du morceau, en crête, à l'instant exact de la lecture (avant le réglage de volume).
+- **Les pochettes** : un motif tramé tiré du titre, toujours le même pour un titre donné. Celle du morceau en cours est orange, et vide : son disque est sur la platine. Cliquer la grande pochette le lance.
+- **Le bac** : un set vu de face, une tranche par morceau, aussi large que le morceau est long. Clic pour choisir, double clic pour écouter.
+- **La cassette** : la mixtape qui s'enregistre, sa bande passe d'un moyeu à l'autre à mesure de l'export.
 
 ## Utiliser
 
@@ -27,7 +35,7 @@ Ou la construire soi-même, avec les seuls Command Line Tools d'Apple (pas besoi
 - **Renommer** (⌘R) : le morceau et son texte ensemble, sans jamais écraser un fichier. ⌥⌘Z annule.
 - Espace : lecture / pause. ⌘← ⌘→ : précédent / suivant.
 
-Tests : `Refrain --scan <dossier>` lit seulement ; `Refrain --selftest <copie>` renomme, à lancer sur une copie.
+Tests : `bash scripts/check_design.sh` vérifie sillon, aiguilles et géométrie sans ouvrir l'app ; `Refrain --groove <morceau>` montre les niveaux lus ; `Refrain --scan <dossier>` lit seulement ; `Refrain --selftest <copie>` renomme, à lancer sur une copie. Pour essayer l'app sans toucher à ses réglages : `-root <copie> -setsFile <json> -exportFolder <dossier> -volume 0`.
 
 Les sets sont dans `~/Library/Application Support/Refrain/sets.json`.
 

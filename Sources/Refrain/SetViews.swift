@@ -57,14 +57,21 @@ struct SetView: View {
                     Button("Renommer") { lib.askRenameSet(set) }
                 }
                 .buttonStyle(FlatButton())
+                if !set.items.isEmpty {
+                    RecordBox(spines: rows.map { .init(id: $0.id, title: $0.track?.name ?? $0.item.title, duration: $0.track?.duration ?? 0, missing: $0.track == nil) },
+                              current: lib.currentID, selection: lib.selection,
+                              pick: { lib.selection = [$0] }, open: { if lib.track($0) != nil { lib.play($0) } })
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(10)
             Rule()
+            ScrollViewReader { reader in
             List(selection: $lib.selection) {
                 ForEach(rows) { row in
                     let t = row.track, i = row.index, item = row.item
                     HStack(spacing: 8) {
-                        Text("\(i + 1)").font(Theme.mono(11, .bold)).opacity(0.6).frame(width: 26, alignment: .trailing)
+                        Text("\(i + 1)").font(Theme.mono(11, .bold)).opacity(0.6).frame(width: 22, alignment: .trailing)
+                        Sleeve(title: t?.name ?? item.title, lit: t != nil && t?.id == lib.currentID).equatable().frame(width: 32, height: 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(t?.name ?? item.title).font(Theme.mono(12, t != nil && t?.id == lib.currentID ? .bold : .regular)).lineLimit(1)
                             if let t {
@@ -75,7 +82,6 @@ struct SetView: View {
                             }
                         }
                         Spacer()
-                        if t != nil, t?.id == lib.currentID { Image(systemName: "speaker.wave.2.fill").font(.system(size: 10)) }
                         Text(clock(t?.duration)).font(Theme.mono(11)).opacity(0.6)
                     }
                     .padding(.vertical, 3).opacity(t == nil ? 0.5 : 1)
@@ -98,6 +104,8 @@ struct SetView: View {
                 }
             } primaryAction: { ids in
                 if let id = ids.first { lib.play(id) }
+            }
+            .onChange(of: lib.selected) { id in if let id { withAnimation { reader.scrollTo(id) } } }
             }
             .overlay {
                 if set.items.isEmpty {
@@ -149,6 +157,7 @@ struct ExportSheet: View {
             Text("\(job.tracks.count) morceau\(job.tracks.count > 1 ? "x" : ""), environ \(long(total))"
                 + (job.missing > 0 ? " · \(job.missing) introuvable\(job.missing > 1 ? "s" : ""), ignoré\(job.missing > 1 ? "s" : "")" : ""))
                 .font(Theme.mono(11)).foregroundColor(job.missing > 0 ? Theme.accent : Theme.muted)
+            object(total)
             switch run.state {
             case .ready, .failed:
                 if mixtape { options } else {
@@ -160,8 +169,7 @@ struct ExportSheet: View {
                     Button("Choisir où enregistrer…", action: choose).buttonStyle(FlatButton(active: true)).disabled(job.tracks.isEmpty)
                 }
             case .running:
-                ProgressView(value: run.progress).tint(Theme.accent)
-                note(run.step).lineLimit(1)
+                note("\(Int(run.progress * 100)) % · \(run.step)").lineLimit(1)
                 buttons("Arrêter", close: run.cancel) { EmptyView() }
             case .done(let made):
                 note("Terminé : \(made.url.lastPathComponent)")
@@ -178,6 +186,26 @@ struct ExportSheet: View {
         .padding(20).frame(width: 500)
         .background(Theme.panel).foregroundColor(Theme.ink)
         .interactiveDismissDisabled()
+    }
+
+    /// La mixtape s'enregistre sur une cassette, l'export pour Mixxx remplit un bac.
+    @ViewBuilder private func object(_ total: Double) -> some View {
+        if mixtape {
+            Cassette(title: job.name, line: "\(job.tracks.count) titres · \(long(total))", seed: job.name, star: isDone,
+                     progress: made, angle: made * total * 2)
+                .frame(width: 224).frame(maxWidth: .infinity)
+        } else if !job.tracks.isEmpty {
+            RecordBox(spines: job.tracks.map { .init(id: $0.id, title: $0.name, duration: $0.duration ?? 0, missing: false) }, done: made)
+                .allowsHitTesting(false)
+        }
+    }
+    private var isDone: Bool { if case .done = run.state { return true } else { return false } }
+    private var made: Double {
+        switch run.state {
+        case .running: return run.progress
+        case .done: return 1
+        default: return 0
+        }
     }
 
     private var options: some View {
@@ -206,7 +234,7 @@ struct ExportSheet: View {
         }
     }
 
-    private func note(_ s: String) -> Text { Text(s).font(Theme.mono(11)) }
+    private func note(_ s: String) -> some View { Text(s).font(Theme.mono(11)).fixedSize(horizontal: false, vertical: true) }
 
     private func buttons<V: View>(_ title: String, close: @escaping () -> Void, @ViewBuilder _ more: () -> V) -> some View {
         HStack {
@@ -217,13 +245,18 @@ struct ExportSheet: View {
     }
 
     private func choose() {
+        // `-exportFolder <dossier>` au lancement : pour les essais, sans passer par le panneau.
+        if let p = UserDefaults.standard.string(forKey: "exportFolder") { return export(to: URL(fileURLWithPath: p, isDirectory: true)) }
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = false
         p.canCreateDirectories = true
         p.prompt = "Enregistrer ici"
         p.message = mixtape ? "Choisis le dossier où enregistrer la mixtape" : "Choisis où créer le dossier pour Mixxx"
-        guard p.runModal() == .OK, let dir = p.url else { return }
+        if p.runModal() == .OK, let dir = p.url { export(to: dir) }
+    }
+
+    private func export(to dir: URL) {
         let job = job, format = format, fade = fade, level = level, automix = Automix(sort: sort, sync: sync, trim: trim)
         run.start { progress, cancelled in
             job.kind == .mixtape
