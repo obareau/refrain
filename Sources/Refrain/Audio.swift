@@ -104,25 +104,33 @@ struct Analysis {
 }
 
 enum AudioFormat: String, CaseIterable, Identifiable {
-    case m4a, flac
+    case m4a, mp3, flac
     var id: String { rawValue }
-    var label: String { self == .m4a ? "M4A (léger)" : "FLAC (sans perte)" }
-    /// Réglages AAC ; le FLAC est décrit dans Writer.
+    var label: String {
+        switch self {
+        case .m4a: return "M4A (léger)"
+        case .mp3: return "MP3 (partout)"
+        case .flac: return "FLAC (sans perte)"
+        }
+    }
+    /// Réglages AAC ; le FLAC est décrit dans Writer, le MP3 dans MP3Encoder.
     var settings: [String: Any] {
         [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Decoder.rate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 256_000]
     }
 }
 
-/// Écrit des échantillons stéréo entrelacés. Le fichier est complet une fois l'objet libéré.
+/// Écrit des échantillons stéréo entrelacés. Le fichier est complet après finish(), une fois l'objet libéré.
 final class Writer {
     private var file: AVAudioFile?
     private var flac: ExtAudioFileRef?
+    private var mp3: MP3Encoder?
     private let buffer: AVAudioPCMBuffer
     private(set) var frames = 0
 
     init(_ url: URL, _ format: AudioFormat) throws {
         let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(Decoder.rate), channels: 2, interleaved: true)!
         buffer = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 16384)!
+        if format == .mp3 { mp3 = try MP3Encoder(url); return }
         guard format == .flac else {
             file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: true)
             return
@@ -144,7 +152,10 @@ final class Writer {
         if s != noErr { throw RenameError(message: "L'écriture audio a échoué (erreur \(s)). Le disque est peut-être plein.") }
     }
 
+    func finish() throws { try mp3?.finish() }
+
     func write(_ s: UnsafeBufferPointer<Float>) throws {
+        if let mp3 { try mp3.write(s); frames += s.count / 2; return }
         var at = 0
         while at < s.count {
             let n = min(s.count - at, Int(buffer.frameCapacity) * 2)

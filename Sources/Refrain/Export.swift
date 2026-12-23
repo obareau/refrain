@@ -32,12 +32,15 @@ enum Exporter {
                 progress(p * 0.97, p < 0.4 ? (automix.on ? "Analyse des volumes et des rythmes…" : "Analyse des volumes…") : "Mixage…")
             }, cancelled: cancelled)
             let total = writer!.frames, starts = mix.starts, tracks = mix.order.map { job.tracks[$0] }
+            try writer!.finish()
             writer = nil      // termine le fichier
             // La cassette sert de visuel : en image dans le zip, et en pochette dans le son.
             let line = "\(tracks.count) titre\(tracks.count > 1 ? "s" : "") · \(long(Double(total) / Double(Decoder.rate)))"
             let cover = try Cassette.png(title: job.name, line: line, square: true)
             var covered = true
-            if format == .flac {
+            if format == .mp3 {
+                try ID3.write(title: job.name, genre: "Mixtape", cover: cover, to: audio)
+            } else if format == .flac {
                 try FlacTags.write([("TITLE", job.name), ("GENRE", "Mixtape")], cover: (cover, Cassette.coverSide), to: audio)
             } else { covered = try M4ACover.write(cover, title: job.name, to: audio) }
             let list = tracks.indices.map { i -> String in
@@ -120,7 +123,7 @@ enum Exporter {
 
     private static func cue(name: String, file: String, starts: [Int], tracks: [Track]) -> String {
         func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "'") + "\"" }
-        var l = ["TITLE \(q(name))", "FILE \(q(file)) WAVE"]
+        var l = ["TITLE \(q(name))", "FILE \(q(file)) \(file.hasSuffix(".mp3") ? "MP3" : "WAVE")"]
         for (i, t) in tracks.enumerated() {
             let f = starts[i] * 75 / Decoder.rate
             l.append(String(format: "  TRACK %02d AUDIO", i + 1))

@@ -4,7 +4,7 @@
 #   bash build_app.sh --install  → copie aussi dans ~/Applications
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD="$HERE/build"; APP="$BUILD/Refrain.app"; VERSION="1.5.0"
+BUILD="$HERE/build"; APP="$BUILD/Refrain.app"; VERSION="1.6.0"
 
 echo "▸ compilation (arm64 + x86_64)"
 # Deux compilations puis lipo : une seule passe universelle demanderait Xcode.
@@ -28,6 +28,7 @@ for s in 16 32 128 256 512; do
     sips -z $((s*2)) $((s*2)) "$BUILD/icon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+cp "$HERE/Sources/CLame/COPYING" "$APP/Contents/Resources/LAME-COPYING.txt"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -38,6 +39,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key><string>com.robotariis.refrain</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+    <key>NSHumanReadableCopyright</key><string>Encodage MP3 : LAME 3.100 (LGPL), lame.sourceforge.io</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleDevelopmentRegion</key><string>fr</string>

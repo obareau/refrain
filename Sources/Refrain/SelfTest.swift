@@ -280,6 +280,8 @@ enum SelfTest {
                 let cover = meta.first { $0.commonKey == .commonKeyArtwork }?.dataValue.flatMap(NSBitmapImageRep.init(data:))
                 ok("pochette dans \(url.lastPathComponent) : \(cover?.pixelsWide ?? 0) × \(cover?.pixelsHigh ?? 0)", cover?.pixelsWide == Cassette.coverSide && cover?.pixelsHigh == Cassette.coverSide)
                 ok("titre dans le fichier", meta.contains { $0.commonKey == .commonKeyTitle && $0.stringValue == job.name })
+                let sheet = try String(contentsOf: box.appendingPathComponent("\(box.lastPathComponent).cue"), encoding: .utf8)
+                ok("cue : bon fichier, bon type", sheet.contains("\(url.lastPathComponent)\" \(f == .mp3 ? "MP3" : "WAVE")"))
                 let words = try String(contentsOf: box.appendingPathComponent("\(box.lastPathComponent) - paroles.txt"), encoding: .utf8)
                 ok("paroles de tous les morceaux", list.enumerated().allSatisfy { words.contains("\($0 + 1). \($1.name)  [") && ($1.lyrics.isEmpty || words.contains($1.lyrics)) })
                 let a = try Analysis.run(url, cancelled: { false })
