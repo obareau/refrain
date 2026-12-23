@@ -17,7 +17,26 @@ struct DJSet: Codable, Identifiable, Equatable {
     }
 }
 
-/// Les sets dans un seul fichier JSON.
+/// Un réglage par fichier JSON : les sets, les étoiles.
+enum JSONFile {
+    /// Un fichier illisible est mis de côté, jamais écrasé.
+    static func load<T: Decodable>(_ url: URL, _ empty: T, what: String) -> (value: T, problem: String?) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return (empty, nil) }
+        do { return (try JSONDecoder().decode(T.self, from: Data(contentsOf: url)), nil) } catch {
+            let aside = url.deletingPathExtension().appendingPathExtension("illisible-\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.moveItem(at: url, to: aside)
+            return (empty, "Le fichier \(what) est illisible. Il est gardé de côté : \(aside.path)")
+        }
+    }
+
+    static func save<T: Encodable>(_ value: T, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try e.encode(value).write(to: url, options: .atomic)
+    }
+}
+
 enum SetFile {
     static var standard: URL {
         if let p = UserDefaults.standard.string(forKey: "setsFile") { return URL(fileURLWithPath: p) }
@@ -25,22 +44,11 @@ enum SetFile {
             .appendingPathComponent("Refrain/sets.json")
     }
 
-    /// Un fichier illisible est mis de côté, jamais écrasé.
     static func load(_ url: URL) -> (sets: [DJSet], problem: String?) {
-        guard FileManager.default.fileExists(atPath: url.path) else { return ([], nil) }
-        do { return (try JSONDecoder().decode([DJSet].self, from: Data(contentsOf: url)), nil) } catch {
-            let aside = url.deletingPathExtension().appendingPathExtension("illisible-\(Int(Date().timeIntervalSince1970)).json")
-            try? FileManager.default.moveItem(at: url, to: aside)
-            return ([], "Le fichier des sets est illisible. Il est gardé de côté : \(aside.path)")
-        }
+        let r = JSONFile.load(url, [DJSet](), what: "des sets")
+        return (r.value, r.problem)
     }
-
-    static func save(_ sets: [DJSet], to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try e.encode(sets).write(to: url, options: .atomic)
-    }
+    static func save(_ sets: [DJSet], to url: URL) throws { try JSONFile.save(sets, to: url) }
 }
 
 extension Library {

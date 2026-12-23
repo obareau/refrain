@@ -201,6 +201,48 @@ enum SelfTest {
         } catch { ok("automix : \(error.localizedDescription)", false) }
     }
 
+    private static func stars(_ lib: Library, _ work: URL, _ ok: (String, Bool) -> Void) {
+        func reload() { lib.reload(); while lib.loading { RunLoop.main.run(until: Date() + 0.1) } }
+        func saved() -> [String: Int] { JSONFile.load(lib.ratingsURL, [:], what: "").value }
+        let a = lib.tracks[0], b = lib.tracks[1], c = lib.tracks[2], folder = lib.folder
+        lib.folder = Library.all
+        ok("aucune note au départ", lib.tracks.allSatisfy { lib.stars($0) == 0 })
+        lib.rate([a.id], 3); lib.rate([b.id, c.id], 5)
+        ok("notes posées et enregistrées", lib.stars(a) == 3 && lib.commonStars([b.id, c.id]) == 5 && lib.commonStars([a.id, b.id]) == 0 && saved() == lib.ratings && saved().count == 3)
+        lib.minStars = 4
+        ok("filtre : au moins 4 étoiles", lib.visible.map(\.id) == [b.id, c.id])
+        lib.minStars = 0; lib.bestFirst = true
+        ok("les mieux notés en haut", lib.visible.prefix(3).map(\.id) == [b.id, c.id, a.id] && lib.visible.count == lib.tracks.count
+            && lib.visible.dropFirst(3).map(\.id) == lib.tracks.dropFirst(3).map(\.id))
+        lib.bestFirst = false
+        // Renommé dans Refrain, puis dans le Finder : la note suit par l'identifiant Suno.
+        try? lib.rename(a, to: "Noté trois"); let kept = lib.stars(lib.track(a.id)!) == 3; lib.undo()
+        let away = b.audio.deletingLastPathComponent().appendingPathComponent("Parti.m4a"), awayText = away.appendingPathExtension("txt")
+        try? FileManager.default.moveItem(at: b.audio, to: away); try? FileManager.default.moveItem(at: b.text!, to: awayText)
+        reload()
+        ok("la note suit un renommage", kept && lib.stars(lib.byPath[away.path]!) == 5)
+        try? FileManager.default.moveItem(at: away, to: b.audio); try? FileManager.default.moveItem(at: awayText, to: b.text!)
+        // Sans fichier texte, donc sans identifiant : liée au chemin, elle suit aussi.
+        let bare = c.audio.deletingLastPathComponent().appendingPathComponent("Sans texte.m4a")
+        try? FileManager.default.copyItem(at: c.audio, to: bare)
+        reload()
+        let t = lib.byPath[bare.path]!
+        lib.rate([t.id], 2); try? lib.rename(t, to: "Sans texte 2")
+        let after = lib.track(t.id)!
+        ok("sans identifiant, la note suit aussi", lib.stars(after) == 2 && saved()[after.audio.path] == 2 && saved()[bare.path] == nil)
+        lib.rate([after.id], 0); lib.undo()
+        try? FileManager.default.removeItem(at: bare)
+        lib.rate([a.id], 0)
+        ok("note effacée", saved().count == 2)
+        let broken = work.appendingPathComponent("cassé.json")
+        try? Data("{".utf8).write(to: broken)
+        let r = JSONFile.load(broken, [String: Int](), what: "des étoiles")
+        ok("fichier illisible gardé de côté", r.value.isEmpty && r.problem != nil && !FileManager.default.fileExists(atPath: broken.path)
+            && ((try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []).contains { $0.contains("illisible") })
+        reload()
+        lib.folder = folder
+    }
+
     private static func sets(_ lib: Library, _ file: URL, _ work: URL, _ ok: (String, Bool) -> Void) {
         lib.player.stop()
         let all = lib.tracks, pick = [all[0], all[1], all[2], all[3]]
@@ -224,6 +266,7 @@ enum SelfTest {
         lib.reload(); while lib.loading { RunLoop.main.run(until: Date() + 0.1) }
         ok("relu depuis le disque", SetFile.load(file).sets == lib.sets && lib.tracks(of: lib.sets[0]).count == 3)
 
+        stars(lib, work, ok)
         let list = lib.tracks(of: lib.sets[0]), job = ExportJob(kind: .mixtape, name: "Essai: mix", tracks: list)
         for f in AudioFormat.allCases {
             do {

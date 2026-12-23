@@ -34,12 +34,13 @@ Ou la construire soi-même, avec les seuls Command Line Tools d'Apple (pas besoi
 - **Pour Mixxx** (⌘E) : un dossier de FLAC numérotés et tagués, plus une playlist `.m3u8` dans l'ordre. Le BPM demandé à Suno va dans le commentaire ; Mixxx mesure le vrai.
 - **Paroles** : section « Lyrics » de `X.m4a.txt` ; les doublons `X (1).m4a` vont avec `X.m4a (1).txt`.
 - **Tags** : genre, voix et tempo tirés du style Suno. Le vocabulaire est dans `Sources/Refrain/Tags.swift`.
+- **Étoiles** : une note de 1 à 5, en cliquant sous le titre, par clic droit ou avec ⌘1 à ⌘5 (⌘0 efface), sur un ou plusieurs morceaux. Au-dessus de la liste, les étoiles filtrent (« au moins 4 ») et **Tri ★** met les mieux notés en haut. La note suit le morceau renommé ou déplacé.
 - **Renommer** (⌘R) : le morceau et son texte ensemble, sans jamais écraser un fichier. ⌥⌘Z annule.
 - Espace : lecture / pause. ⌘← ⌘→ : précédent / suivant.
 
 Tests : `bash scripts/check_design.sh` vérifie sillon, aiguilles et géométrie sans ouvrir l'app ; `Refrain --groove <morceau>` montre les niveaux lus ; `Refrain --scan <dossier>` lit seulement ; `Refrain --selftest <copie>` renomme, à lancer sur une copie. Pour essayer l'app sans toucher à ses réglages : `-root <copie> -setsFile <json> -exportFolder <dossier> -volume 0`.
 
-Les sets sont dans `~/Library/Application Support/Refrain/sets.json`.
+Les sets sont dans `~/Library/Application Support/Refrain/sets.json`, les étoiles à côté dans `etoiles.json`.
 
 ## Licence
 

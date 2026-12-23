@@ -82,7 +82,10 @@ struct SetView: View {
                             }
                         }
                         Spacer()
-                        Text(clock(t?.duration)).font(Theme.mono(11)).opacity(0.6)
+                        VStack(alignment: .trailing, spacing: 5) {
+                            Text(clock(t?.duration)).font(Theme.mono(11)).opacity(0.6)
+                            if let t, lib.stars(t) > 0 { Stars(count: lib.stars(t), color: lib.selection.contains(t.id) ? Theme.ink : Theme.accent).equatable() }
+                        }
                     }
                     .padding(.vertical, 3).opacity(t == nil ? 0.5 : 1)
                 }
@@ -95,8 +98,9 @@ struct SetView: View {
                     if ids.count == 1, let id = ids.first, lib.track(id) != nil {
                         Button("Lire") { lib.play(id) }
                         Button("Renommer…") { lib.askRename(id) }
-                        Divider()
                     }
+                    RatingMenu(lib: lib, ids: ids.filter { $0 > 0 })
+                    Divider()
                     Button("Monter") { lib.shift(paths(ids), by: -1, in: set.id) }
                     Button("Descendre") { lib.shift(paths(ids), by: 1, in: set.id) }
                     Divider()

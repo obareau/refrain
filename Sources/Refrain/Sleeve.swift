@@ -48,6 +48,7 @@ struct Sleeve: View, Equatable {
 /// platine, la pochette est vide.
 struct SleeveAndRecord: View {
     let track: Track
+    let stars: Int
     let onDeck: Bool
     let play: () -> Void
     @Environment(\.accessibilityReduceMotion) private var still
@@ -59,7 +60,9 @@ struct SleeveAndRecord: View {
                 Record(title: track.name, wave: []).equatable().frame(width: side - 8, height: side - 8)
                     .offset(x: onDeck ? 4 : 44).opacity(onDeck ? 0 : 1)
                 Sleeve(title: track.name, line: [clock(track.duration), track.bpm.map { "\($0) BPM" }].compactMap { $0 }.joined(separator: " · "), lit: onDeck)
-                    .equatable().frame(width: side, height: side).shadow(color: .black.opacity(0.6), radius: 4, x: 3)
+                    .equatable().frame(width: side, height: side)
+                    .overlay(alignment: .bottomLeading) { if stars > 0 { Sticker(count: stars).padding(8) } }
+                    .shadow(color: .black.opacity(0.6), radius: 4, x: 3)
             }
             .frame(width: side + 40, height: side, alignment: .leading)
             .contentShape(Rectangle())
@@ -68,6 +71,15 @@ struct SleeveAndRecord: View {
         .buttonStyle(.plain)
         .help(onDeck ? "Ce disque est sur la platine" : "Poser ce disque sur la platine")
         .accessibilityLabel(onDeck ? "Pochette, disque sur la platine" : "Lire \(track.name)")
+    }
+}
+
+/// La gommette du disquaire : les étoiles du morceau, collées sur sa pochette.
+private struct Sticker: View {
+    let count: Int
+    var body: some View {
+        Stars(count: count, cell: 1, gap: 3, color: Theme.accent).equatable()
+            .padding(.horizontal, 6).padding(.vertical, 5).background(Wax.black)
     }
 }
 

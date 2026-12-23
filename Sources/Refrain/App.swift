@@ -35,6 +35,7 @@ struct RefrainCommands: Commands {
             Divider()
             Button("Renommer…") { lib.askRename() }.keyboardShortcut("r")
                 .disabled(lib.selected == nil && (lib.currentID == nil || !lib.selection.isEmpty))
+            RatingMenu(lib: lib, ids: lib.ratable, keys: true)
             Button("Annuler le dernier renommage ou déplacement") { lib.undo() }
                 .keyboardShortcut("z", modifiers: [.command, .option]).disabled(!lib.canUndo)
         }

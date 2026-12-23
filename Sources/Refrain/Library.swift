@@ -11,6 +11,15 @@ final class Library: ObservableObject {
             do { try SetFile.save(sets, to: setsURL) } catch { message = "Les sets n'ont pas pu être enregistrés : \(error.localizedDescription)" }
         }
     }
+    /// Étoiles par morceau, voir Stars.swift.
+    @Published var ratings: [String: Int] = [:] {
+        didSet {
+            guard ready, ratings != oldValue else { return }
+            do { try JSONFile.save(ratings, to: ratingsURL) } catch { message = "Les étoiles n'ont pas pu être enregistrées : \(error.localizedDescription)" }
+        }
+    }
+    @Published var minStars = 0          // filtre : au moins tant d'étoiles
+    @Published var bestFirst = false     // les mieux notés en haut
     @Published private(set) var folderNames: Set<String> = []   // sans la racine
     @Published private(set) var root: URL?
     @Published private(set) var loading = false
@@ -33,6 +42,7 @@ final class Library: ObservableObject {
     private var ids: [String: Int] = [:]
     private var scanCount = 0
     private let setsURL: URL
+    let ratingsURL: URL          // à côté des sets
     private var ready = false     // rien n'est enregistré pendant le chargement
 
     private struct Undo { let id: Int; let audio: URL; let text: URL?; let folder: String }
@@ -40,9 +50,13 @@ final class Library: ObservableObject {
 
     init(setsURL: URL = SetFile.standard) {
         self.setsURL = setsURL
+        ratingsURL = setsURL.deletingLastPathComponent().appendingPathComponent("etoiles.json")
         let loaded = SetFile.load(setsURL)
         sets = loaded.sets
-        message = loaded.problem
+        let stars = JSONFile.load(ratingsURL, [String: Int](), what: "des étoiles")
+        ratings = stars.value
+        message = [loaded.problem, stars.problem].compactMap { $0 }.joined(separator: "\n")
+        if message == "" { message = nil }
         ready = true
         player.onEnd = { [weak self] in self?.step(1) }
     }
@@ -65,7 +79,7 @@ final class Library: ObservableObject {
         guard p.runModal() == .OK, let url = p.url else { return }
         UserDefaults.standard.set(url.path, forKey: "root")
         player.stop()
-        currentID = nil; selection = []; queue = []; undos = []; folder = Library.all; search = ""; tags = []
+        currentID = nil; selection = []; queue = []; undos = []; folder = Library.all; search = ""; tags = []; minStars = 0
         tracks = []; folderNames = []
         open(url)
     }
@@ -127,12 +141,14 @@ final class Library: ObservableObject {
     var visible: [Track] {
         if let s = currentSet { return tracks(of: s) }
         let q = search.trimmingCharacters(in: .whitespaces)
-        return tracks.filter { t in
+        let list = tracks.filter { t in
             (folder == nil || folder == Library.all || t.folder == folder)
-                && tags.isSubset(of: t.tags)
+                && tags.isSubset(of: t.tags) && (minStars == 0 || stars(t) >= minStars)
                 && (q.isEmpty || t.name.localizedStandardContains(q) || t.lyrics.localizedStandardContains(q)
                     || t.style.localizedStandardContains(q))
         }
+        // À note égale, l'ordre habituel.
+        return !bestFirst ? list : list.enumerated().sorted { (stars($1.element), $0.offset) < (stars($0.element), $1.offset) }.map(\.element)
     }
 
     func toggleTag(_ tag: String) {
@@ -341,6 +357,12 @@ final class Library: ObservableObject {
         all[i] = t
         tracks = all.sorted(by: Scanner.order)
         followInSets(old.audio, t)
+        // Sans identifiant Suno, la note est liée au chemin : elle suit.
+        if t.suno.isEmpty, let n = ratings[old.audio.path] {
+            var r = ratings
+            r[old.audio.path] = nil; r[audio.path] = n
+            ratings = r
+        }
         // Le lecteur garde l'ancien chemin : le rebrancher au même endroit.
         if currentID == t.id { player.load(t, at: player.time, play: player.playing) }
         if loading { reload() }

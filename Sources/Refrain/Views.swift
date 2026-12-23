@@ -57,15 +57,15 @@ struct FolderList: View {
     var body: some View {
         VStack(spacing: 0) {
             List(selection: $lib.folder) {
-                FolderRow(name: Library.all, title: "Tous les morceaux", count: lib.tracks.count).tag(Optional(Library.all))
+                FolderRow(name: Library.all, title: "Tous les morceaux", count: lib.tracks.count).tag(Library.all)
                 Section {
                     ForEach(lib.sets, id: \.key) { s in      // même type que la sélection, sinon la ligne n'est pas cliquable
-                        FolderRow(name: Library.key(s), title: s.name, count: s.items.count, set: s).tag(Optional(Library.key(s)))
+                        FolderRow(name: Library.key(s), title: s.name, count: s.items.count, set: s).tag(s.key)
                     }
                 } header: { Text("Sets").font(Theme.mono(11, .bold)).foregroundColor(Theme.accent) }
                 Section {
                     ForEach(lib.folders, id: \.name) { f in
-                        FolderRow(name: f.name, title: f.name.isEmpty ? "(racine)" : f.name, count: f.count).tag(Optional(f.name))
+                        FolderRow(name: f.name, title: f.name.isEmpty ? "(racine)" : f.name, count: f.count).tag(f.name)
                     }
                 } header: { Text("Dossiers").font(Theme.mono(11, .bold)).foregroundColor(Theme.accent) }
             }
@@ -221,7 +221,10 @@ struct TrackList: View {
                     if !t.lyrics.isEmpty {
                         Image(systemName: "text.quote").font(.system(size: 10)).opacity(0.6).help("Avec paroles")
                     }
-                    Text(clock(t.duration)).font(Theme.mono(11)).opacity(0.6)
+                    VStack(alignment: .trailing, spacing: 5) {
+                        Text(clock(t.duration)).font(Theme.mono(11)).opacity(0.6)
+                        if lib.stars(t) > 0 { Stars(count: lib.stars(t), color: lib.selection.contains(t.id) ? Theme.ink : Theme.accent).equatable() }
+                    }
                 }
                 .padding(.vertical, 3)
                 .itemProvider { TrackDrag.provider(t, lib) }
@@ -233,6 +236,7 @@ struct TrackList: View {
                         Button("Lire") { lib.play(id) }
                         Button("Renommer…") { lib.askRename(id) }
                     }
+                    RatingMenu(lib: lib, ids: ids)
                     Menu("Ajouter au set") {
                         ForEach(lib.sets) { s in Button(s.name) { lib.add(ids, to: s.id) } }
                         if !lib.sets.isEmpty { Divider() }
@@ -279,6 +283,10 @@ struct TagBar: View {
                     }
                 }
             }
+            StarPicker(value: lib.minStars, cell: 1, gap: 4, label: "Filtrer par étoiles") { lib.minStars = $0 }
+                .help(lib.minStars == 0 ? "Ne montrer que les morceaux d'au moins tant d'étoiles" : "Au moins \(lib.minStars) étoile\(lib.minStars > 1 ? "s" : ""). Recliquer pour tout montrer")
+            Button("Tri ★") { lib.bestFirst.toggle() }.buttonStyle(FlatButton(active: lib.bestFirst))
+                .help("Les mieux notés en haut").accessibilityLabel("Les mieux notés en haut")
             Text("\(list.count)").font(Theme.mono(11)).foregroundColor(Theme.muted).help("Morceaux affichés")
         }
         .frame(height: 28).padding(.horizontal, 10).padding(.vertical, 8)
@@ -340,12 +348,14 @@ struct LyricsPane: View {
         if let t = lib.track(lib.selected) ?? (lib.selection.isEmpty ? lib.current : nil) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 14) {
-                    SleeveAndRecord(track: t, onDeck: t.id == lib.currentID) { if t.id == lib.currentID { lib.toggle() } else { lib.play(t.id) } }
+                    SleeveAndRecord(track: t, stars: lib.stars(t), onDeck: t.id == lib.currentID) { if t.id == lib.currentID { lib.toggle() } else { lib.play(t.id) } }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(t.name).font(Theme.mono(18, .bold)).lineLimit(3).help(t.name)
+                        Text(t.name).font(Theme.mono(18, .bold)).lineLimit(2).help(t.name)
                         Text(t.audio.lastPathComponent).font(Theme.mono(10)).foregroundColor(Theme.muted)
                             .lineLimit(1).truncationMode(.middle).help(t.audio.path)
                         Spacer(minLength: 0)
+                        StarPicker(value: lib.stars(t), label: "Note de \(t.name)") { lib.rate([t.id], $0) }
+                            .help("Clic pour noter, reclic pour effacer (⌘1 à ⌘5, ⌘0)")
                         HStack(spacing: 8) {
                             Button("A−") { size = max(11, size - 1) }.help("Paroles plus petites")
                             Button("A+") { size = min(32, size + 1) }.help("Paroles plus grandes")
@@ -386,8 +396,14 @@ struct LyricsPane: View {
             }
             .background(Theme.bg)
         } else {
-            Text(lib.selection.count > 1 ? "\(lib.selection.count) morceaux sélectionnés\nGlisse-les vers un set ou un dossier"
-                : "Choisis un morceau pour voir ses paroles").multilineTextAlignment(.center).lineSpacing(6).foregroundColor(Theme.muted)
+            VStack(spacing: 14) {
+                Text(lib.selection.count > 1 ? "\(lib.selection.count) morceaux sélectionnés\nGlisse-les vers un set ou un dossier"
+                    : "Choisis un morceau pour voir ses paroles").multilineTextAlignment(.center).lineSpacing(6).foregroundColor(Theme.muted)
+                if lib.selection.count > 1 {
+                    StarPicker(value: lib.commonStars(lib.selection), label: "Note des morceaux sélectionnés") { lib.rate(lib.selection, $0) }
+                        .help("Noter tous les morceaux sélectionnés")
+                }
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.bg)
         }
     }
